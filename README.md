@@ -6,7 +6,7 @@ Headless Homebase agents built on the chat-kmp libraries, running on the JVM.
 
 | Folder | What it is |
 |---|---|
-| [`chat-agent/`](chat-agent/README.md) | A Homebase Chat agent: watches conversations, summons a brain (`claude -p`) when addressed, and gives it chat tools over MCP. Runs as **Steve** (marketing, on Yantra) and **Quagmire**. |
+| [`chat-agent/`](chat-agent/README.md) | A Homebase Chat agent: watches conversations, summons a brain (`claude -p`) when addressed, and gives it chat tools over MCP. Runs as **Steve** (marketing) and **Quagmire**. |
 | `chat-kmp/` | Git submodule. Gradle builds `homebase-api`, `homebase-chat` and their project dependencies from its source, with its version catalog. Nothing is published to Maven. |
 
 The chat-agent has two tiers. Operators get a privileged brain with the full environment. Everyone else gets a locked brain, which has chat tools only when `lockedTools=chat` is set. It can also send typed messages (polls, events, groodles, contacts, locations, view-once media), interactive agent UI cards, schedules, an approval gate for publishing, voice notes and replies, and calls. See [`chat-agent/README.md`](chat-agent/README.md) for configuration, security, and the full tool list.
@@ -35,9 +35,9 @@ flowchart LR
 
 The watcher holds the credentials and makes every call. Each brain run gets its own loopback MCP endpoint and token, scoped to the conversation that triggered it.
 
-## Deploy (Yantra)
+## Deploy
 
-Steve, the marketing agent, runs in podman on `yantra-box`.
+The marketing agent runs in rootless podman as a `marketing` user on a Linux host. Set `HOST` to that `user@host`.
 
 <details>
 <summary>Deploy and rollback steps</summary>
@@ -47,8 +47,8 @@ From your machine:
 ```bash
 git rev-parse --short HEAD   # <sha> for the rollback tag below
 ./gradlew :chat-agent:distTar
-scp chat-agent/build/distributions/chat-agent.tar.gz marketing@yantra-box.tailc8a53d.ts.net:~/chat-agent.tar.gz
-ssh marketing@yantra-box.tailc8a53d.ts.net
+scp chat-agent/build/distributions/chat-agent.tar.gz $HOST:~/chat-agent.tar.gz
+ssh $HOST
 ```
 
 On the box, as `marketing`:

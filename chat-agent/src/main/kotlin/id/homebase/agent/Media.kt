@@ -135,6 +135,7 @@ private fun typedLabel(dataType: Int?, rawContent: String?, reactions: ReactionS
             "${d.lat},${d.lon}" + listOfNotNull(d.caption, d.address).firstOrNull { it.isNotBlank() }?.let { " ${it.oneLine(NAME_CODEPOINTS)}" }.orEmpty() + liveShareLabel(d.liveShareUntilMs)
         } ?: content.displayLabel)
         is MessageContent.CallEvent -> "call" to content.displayLabel
+        is MessageContent.FileShare -> "file share" to content.displayLabel
         is MessageContent.AgentUi -> "card" to (content.descriptor?.let { d ->
             listOfNotNull(d.title?.takeIf { it.isNotBlank() }?.oneLine(NAME_CODEPOINTS), d.fallback.oneLine(TYPED_LABEL_CODEPOINTS), "rev ${d.rev}").joinToString(" | ")
         } ?: content.displayLabel)

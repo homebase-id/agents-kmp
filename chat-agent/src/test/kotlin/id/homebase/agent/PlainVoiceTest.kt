@@ -5,6 +5,7 @@ import id.homebase.chat.services.ChatProtocol
 import id.homebase.chat.services.XorIdUtil
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
@@ -41,7 +42,7 @@ class PlainVoiceTest {
     @Test
     fun botJobTextsArePlain() {
         assertEquals("Sorry, I couldn't finish that: boom", jobText(BrainOutcome.Failed("boom"), ""))
-        assertEquals("Done, nothing more to add.", jobText(BrainOutcome.Output(" "), ""))
+        assertNull(jobText(BrainOutcome.Output(" "), ""))
         assertEquals("all done", jobText(BrainOutcome.Output("🤖 all done"), ""))
         val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 1), prefix = "")
         assertEquals("No jobs right now", runner.status())

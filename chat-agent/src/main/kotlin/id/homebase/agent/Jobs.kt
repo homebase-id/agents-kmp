@@ -271,8 +271,8 @@ fun jobText(outcome: BrainOutcome, prefix: String = BOT_PREFIX): String? = when 
     is BrainOutcome.Output -> classifyReply(outcome.stdout).let {
         when {
             it.kind != ReplyKind.SILENT -> tagged(prefix, capTextBytes(it.text))
-            outcome.sentViaTools && outcome.files.isEmpty() -> null
-            else -> tagged(prefix, "Done, nothing more to add.")
+            outcome.files.isEmpty() -> null
+            else -> tagged(prefix, "Here's what I made.")
         }
     }
 }

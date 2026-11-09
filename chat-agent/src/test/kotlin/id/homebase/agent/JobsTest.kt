@@ -170,8 +170,7 @@ class JobsTest {
         val long = "x".repeat(50_000) + "THE END"
         assertTrue(jobText(BrainOutcome.Output(long), "")!!.endsWith("THE END"))
         assertEquals("Sorry, I couldn't finish that: boom", jobText(BrainOutcome.Failed("boom"), ""))
-        assertEquals("Done, nothing more to add.", jobText(BrainOutcome.Output("  "), ""))
-        assertNull(jobText(BrainOutcome.Output("  ", sentViaTools = true), ""))
+        assertNull(jobText(BrainOutcome.Output("  "), ""))
     }
 
     @Test

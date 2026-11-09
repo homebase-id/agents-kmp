@@ -328,9 +328,8 @@ class WatchProcessor(
             work = {
                 val lease = leaseFor?.invoke(conversation, Tier.OPERATOR, effectiveSender(sorted.last()))
                 try {
-                    runOperator(conversation, prepared, lease).let {
+                    runOperator(conversation, prepared, lease).also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
-                        if (it is BrainOutcome.Output && (lease?.sent ?: 0) > 0) BrainOutcome.Output(it.stdout, it.files, it.session, true) else it
                     }
                 } finally {
                     prepared.attachments.forEach { if (it.ephemeral) it.wipe() }

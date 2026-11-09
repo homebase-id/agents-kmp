@@ -604,7 +604,7 @@ or chgrp fails, `watch` warns and the files stay private; they are never world-r
 
 Messages the brain sends through the tools do not re-trigger the bot (the robot-emoji prefix, or the bot's own-message
 skip) and are not repeated by the final output: if the run already sent something through a tool, an empty or
-`NO_REPLY` output stays silent (for a job: no closing line either; otherwise an empty job output posts `Done, nothing more to add.`). `watch` logs every tool call.
+`NO_REPLY` output stays silent (for a job too: no closing line). `watch` logs every tool call.
 
 ## Operator jobs
 

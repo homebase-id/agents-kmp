@@ -245,12 +245,12 @@ class SenderTierTest {
         until("op1 job") { "done" in h.replies }
         say(op1)
         say(op1)
-        assertEquals(1, h.replies.count { it == "your daily job limit (1) is reached" })
+        assertEquals(1, h.replies.count { it == "I've hit today's job limit, try again tomorrow." })
         say(op2)
         until("op2 job") { h.replies.count { it == "done" } == 2 }
         assertEquals(2, h.brainRuns)
         say(op1)
-        assertEquals(1, h.replies.count { it.startsWith("your daily job limit") })
+        assertEquals(1, h.replies.count { it.startsWith("I've hit today's job limit") })
         h.handleAll(listOf(msg(op1, "@quagmire status")))
         assertTrue(h.replies.last().contains("your jobs today: 1/1"), h.replies.toString())
     }

@@ -57,19 +57,19 @@ class JobRunner(
             }
         }
         if (accepted == null) {
-            val refusal = tagged(prefix, "daily job limit reached")
+            val refusal = tagged(prefix, "I've hit today's job limit, try again tomorrow.")
             announce(refusal)
             return refusal
         }
         val (job, aheadId) = accepted
-        val ack = ackText(job, aheadId)
+        val ack = ackText(aheadId)
         postAck(job, ack, announce)
         log("$conversation job ${job.id} accepted")
         return ack
     }
 
-    private fun ackText(job: Job, aheadId: Int?) =
-        tagged(prefix, if (aheadId == null) "on it (job ${job.id})" else "queued behind job $aheadId (job ${job.id})")
+    private fun ackText(aheadId: Int?) =
+        tagged(prefix, if (aheadId == null) "On it, I'll get back to you shortly." else "Got it. I'm finishing something else first, then I'll get to this.")
 
     private suspend fun postAck(job: Job, ack: String, announce: suspend (String) -> Unit) {
         if (ackDelayMs <= 0) {
@@ -85,8 +85,8 @@ class JobRunner(
             delay(ackDelayMs)
             val late = synchronized(lock) {
                 when {
-                    running === job -> ackText(job, null)
-                    job in queue -> ackText(job, running?.id ?: queue.first().id)
+                    running === job -> ackText(null)
+                    job in queue -> ackText(running?.id ?: queue.first().id)
                     else -> null
                 }
             }
@@ -102,7 +102,7 @@ class JobRunner(
     fun busy(conversation: Uuid) = synchronized(lock) { running?.conversation == conversation || queue.any { it.conversation == conversation } }
 
     suspend fun refuse(operator: String, announce: suspend (String) -> Unit) {
-        if (ledger.markNotified(operator)) announce(tagged(prefix, "your daily job limit (${ledger.perDay}) is reached"))
+        if (ledger.markNotified(operator)) announce(tagged(prefix, "I've hit today's job limit, try again tomorrow."))
     }
 
     suspend fun recoverDropped(announce: suspend (Uuid, String) -> Unit) {
@@ -118,7 +118,7 @@ class JobRunner(
         for ((id, conversation) in live) {
             val target = runCatching { Uuid.parse(conversation) }.getOrNull() ?: continue
             try {
-                announce(target, tagged(prefix, "restarted: job $id was dropped, please send the request again"))
+                announce(target, tagged(prefix, "I restarted and lost your request. Could you send it again?"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -141,21 +141,21 @@ class JobRunner(
         job.coroutine = scope.launch {
             var status = JobStatus.DONE
             var line = ""
-            val text = try {
+            val text: String? = try {
                 val outcome = job.work()
                 if (outcome is BrainOutcome.Failed) status = JobStatus.FAILED
                 line = jobSummary(outcome)
-                jobText(job.id, outcome, prefix)
+                jobText(outcome, prefix)
             } catch (e: CancellationException) {
                 if (job.userCancelled) report(job, JobStatus.CANCELLED, "")
                 throw e
             } catch (e: Exception) {
                 status = JobStatus.FAILED
                 line = failureLine(e.message ?: e.toString())
-                tagged(prefix, "job ${job.id} failed: $line")
+                tagged(prefix, "Sorry, I couldn't finish that: $line")
             }
             try {
-                job.deliver(text)
+                if (text != null) job.deliver(text)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -185,16 +185,16 @@ class JobRunner(
 
     fun status(operator: String? = null): String = synchronized(lock) {
         val mine = operator?.let { "; your jobs today: ${ledger.used(it)}/${ledger.perDay}" }.orEmpty()
-        val r = running ?: return tagged(prefix, "no jobs$mine")
+        val r = running ?: return tagged(prefix, "No jobs right now$mine")
         val minutes = (now() - r.startedAt) / 60_000
-        val waiting = if (queue.isEmpty()) "" else "; queued: ${queue.joinToString(", ") { it.id.toString() }}"
-        tagged(prefix, "job ${r.id} running for ${minutes}m$waiting$mine")
+        val waiting = if (queue.isEmpty()) "" else "; next up: ${queue.joinToString(", ") { it.id.toString() }}"
+        tagged(prefix, "Working on job ${r.id} for ${minutes}m$waiting$mine")
     }
 
     fun cancel(id: Int?, mayCancel: (Uuid) -> Boolean = { true }): String = synchronized(lock) {
-        val target = id ?: running?.id ?: queue.firstOrNull()?.id ?: return tagged(prefix, "no jobs")
-        val job = listOfNotNull(running).plus(queue).firstOrNull { it.id == target } ?: return tagged(prefix, "no such job $target")
-        if (!mayCancel(job.conversation)) return tagged(prefix, "job $target was started in another conversation")
+        val target = id ?: running?.id ?: queue.firstOrNull()?.id ?: return tagged(prefix, "No jobs right now.")
+        val job = listOfNotNull(running).plus(queue).firstOrNull { it.id == target } ?: return tagged(prefix, "No job $target here.")
+        if (!mayCancel(job.conversation)) return tagged(prefix, "Job $target was started in another conversation.")
         if (running === job) {
             job.userCancelled = true
             job.coroutine?.cancel()
@@ -203,7 +203,7 @@ class JobRunner(
             job.ackTimer?.cancel()
             journalDrop(job)
         }
-        tagged(prefix, "cancelled job $target")
+        tagged(prefix, "Cancelled job $target.")
     }
 }
 
@@ -266,10 +266,14 @@ class JobLedger(
     }
 }
 
-fun jobText(id: Int, outcome: BrainOutcome, prefix: String = BOT_PREFIX): String = when (outcome) {
-    is BrainOutcome.Failed -> tagged(prefix, "job $id failed: ${failureLine(outcome.reason)}")
+fun jobText(outcome: BrainOutcome, prefix: String = BOT_PREFIX): String? = when (outcome) {
+    is BrainOutcome.Failed -> tagged(prefix, "Sorry, I couldn't finish that: ${failureLine(outcome.reason)}")
     is BrainOutcome.Output -> classifyReply(outcome.stdout).let {
-        if (it.kind == ReplyKind.SILENT) tagged(prefix, "job $id done (no output)") else tagged(prefix, capTextBytes(it.text))
+        when {
+            it.kind != ReplyKind.SILENT -> tagged(prefix, capTextBytes(it.text))
+            outcome.sentViaTools && outcome.files.isEmpty() -> null
+            else -> tagged(prefix, "Done, nothing more to add.")
+        }
     }
 }
 

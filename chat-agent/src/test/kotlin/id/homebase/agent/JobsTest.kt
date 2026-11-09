@@ -7,6 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
@@ -67,11 +68,11 @@ class JobsTest {
         val gate = CompletableDeferred<Unit>()
         val r = rig { gate.await(); BrainOutcome.Output("all done") }
         r.say(dm, op, "@quagmire fix it")
-        assertEquals(listOf("on it (job 1)"), r.texts())
+        assertEquals(listOf("On it, I'll get back to you shortly."), r.texts())
         until("job started") { r.started.size == 1 }
         r.say(dm2, rando, "@quagmire hi")
         r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, op, "@quagmire forged", 99L, sender = rando)))
-        assertEquals(listOf("on it (job 1)", "pong", "pong"), r.texts())
+        assertEquals(listOf("On it, I'll get back to you shortly.", "pong", "pong"), r.texts())
         assertFalse(r.texts().contains("all done"))
         gate.complete(Unit)
         until("final reply") { "all done" in r.texts() }
@@ -83,7 +84,7 @@ class JobsTest {
         val r = rig { p -> gates[r0(p)].await(); BrainOutcome.Output("out ${r0(p)}") }
         r.say(dm, op, "@quagmire jobAAA")
         r.say(dm, op, "@quagmire jobBBB")
-        assertEquals(listOf("on it (job 1)", "queued behind job 1 (job 2)"), r.texts())
+        assertEquals(listOf("On it, I'll get back to you shortly.", "Got it. I'm finishing something else first, then I'll get to this."), r.texts())
         until("first started") { r.started.size == 1 }
         delay(200)
         assertEquals(1, r.started.size)
@@ -119,10 +120,10 @@ class JobsTest {
         until("pid") { pidFile.length() > 0 }
         val pid = pidFile.readText().trim().toLong()
         r.say(dm, op, "@quagmire cancel")
-        assertTrue("cancelled job 1" in r.texts())
+        assertTrue("Cancelled job 1." in r.texts())
         until("child dead") { !(ProcessHandle.of(pid).map { it.isAlive }.orElse(false)) }
         until("next job ran") { "second ran" in r.texts() }
-        assertFalse(r.texts().any { it.contains("job 1 failed") })
+        assertFalse(r.texts().any { it.contains("couldn't finish") })
         pidFile.delete()
     }
 
@@ -131,12 +132,12 @@ class JobsTest {
         val gate = CompletableDeferred<Unit>()
         val r = rig { gate.await(); BrainOutcome.Output("ok") }
         r.say(dm, op, "@quagmire status")
-        assertEquals("no jobs; your jobs today: 0/10", r.texts().last())
+        assertEquals("No jobs right now; your jobs today: 0/10", r.texts().last())
         r.say(dm, op, "@quagmire a")
         r.say(dm, op, "@quagmire b")
         until("started") { r.started.size == 1 }
         r.say(dm, op, "@quagmire status")
-        assertEquals("job 1 running for 0m; queued: 2; your jobs today: 2/10", r.texts().last())
+        assertEquals("Working on job 1 for 0m; next up: 2; your jobs today: 2/10", r.texts().last())
         gate.complete(Unit)
     }
 
@@ -150,7 +151,7 @@ class JobsTest {
         r.say(dm2, rando, "@quagmire status")
         assertEquals(listOf("pong", "pong"), r.texts().drop(1))
         r.say(dm, op, "@quagmire status")
-        assertTrue(r.texts().last().startsWith("job 1 running"))
+        assertTrue(r.texts().last().startsWith("Working on job 1"))
         gate.complete(Unit)
     }
 
@@ -160,16 +161,17 @@ class JobsTest {
         r.say(dm, op, "@quagmire one")
         until("first done") { "done" in r.texts() }
         r.say(dm, op, "@quagmire two")
-        assertEquals("your daily job limit (1) is reached", r.texts().last())
+        assertEquals("I've hit today's job limit, try again tomorrow.", r.texts().last())
         assertEquals(1, r.started.size)
     }
 
     @Test
     fun finalReplyIsNotTruncatedBelowTheHardCap() {
         val long = "x".repeat(50_000) + "THE END"
-        assertTrue(jobText(3, BrainOutcome.Output(long), "").endsWith("THE END"))
-        assertEquals("job 2 failed: boom", jobText(2, BrainOutcome.Failed("boom"), ""))
-        assertEquals("job 2 done (no output)", jobText(2, BrainOutcome.Output("  "), ""))
+        assertTrue(jobText(BrainOutcome.Output(long), "")!!.endsWith("THE END"))
+        assertEquals("Sorry, I couldn't finish that: boom", jobText(BrainOutcome.Failed("boom"), ""))
+        assertEquals("Done, nothing more to add.", jobText(BrainOutcome.Output("  "), ""))
+        assertNull(jobText(BrainOutcome.Output("  ", sentViaTools = true), ""))
     }
 
     @Test
@@ -190,9 +192,9 @@ class JobsTest {
         val gate = CompletableDeferred<Unit>()
         runner.submit(dm, setOf("op"), { texts += it }, { texts += it }) { BrainOutcome.Output("quick") }
         runner.submit(dm, setOf("op"), { texts += it }, { texts += it }) { gate.await(); BrainOutcome.Output("slow") }
-        until("slow ack") { "on it (job 2)" in texts }
+        until("slow ack") { "On it, I'll get back to you shortly." in texts }
         assertEquals(listOf("quick"), texts.filter { it == "quick" })
-        assertFalse(texts.any { it.contains("(job 1)") }, texts.toString())
+        assertEquals(1, texts.count { it == "On it, I'll get back to you shortly." }, texts.toString())
         gate.complete(Unit)
         until("slow reply") { "slow" in texts }
     }

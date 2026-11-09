@@ -22,7 +22,7 @@ const val MAX_TEXT_BYTES = 200_000
 const val FAILURE_CODEPOINTS = 120
 
 sealed interface BrainOutcome {
-    class Output(val stdout: String, val files: List<OutFile> = emptyList(), val session: SessionUsage? = null) : BrainOutcome
+    class Output(val stdout: String, val files: List<OutFile> = emptyList(), val session: SessionUsage? = null, val sentViaTools: Boolean = false) : BrainOutcome
     class Failed(val reason: String) : BrainOutcome
 }
 

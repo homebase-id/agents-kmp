@@ -465,7 +465,8 @@ class ChatToolsTest {
         withTimeout(5_000) { while (backend.sent.isEmpty() || server.liveRuns > 0) delay(20) }
         delay(200)
         assertEquals(listOf("job says hi"), backend.sent.toList())
-        assertFalse(h.replies.any { it.contains("done (no output)") }, h.replies.toString())
+        assertTrue(h.replies.none { it.contains("Done") }, h.replies.toString())
+        assertFalse(h.replies.any { it.contains("nothing more to add") }, h.replies.toString())
     }
 
     @Test

@@ -604,21 +604,21 @@ or chgrp fails, `watch` warns and the files stay private; they are never world-r
 
 Messages the brain sends through the tools do not re-trigger the bot (the robot-emoji prefix, or the bot's own-message
 skip) and are not repeated by the final output: if the run already sent something through a tool, an empty or
-`NO_REPLY` output stays silent (for a job: no `done (no output)` line). `watch` logs every tool call.
+`NO_REPLY` output stays silent (for a job: no closing line either; otherwise an empty job output posts `Done, nothing more to add.`). `watch` logs every tool call.
 
 ## Operator jobs
 
 With `operatorBrain` set, an operator-tier trigger does not run inline. It becomes a background job so
-`watch` keeps answering locked-tier messages meanwhile. Only if the job is still running or waiting after a minute does the agent post `🤖 on it (job n)`
-(or `🤖 queued behind job m (job n)`), so quick answers arrive alone; scheduled jobs never post it; one job runs at a time, the rest wait in order. When the job ends the
+`watch` keeps answering locked-tier messages meanwhile. Only if the job is still running or waiting after a minute does the agent post `🤖 On it, I'll get back to you shortly.`
+(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; scheduled jobs never post it; one job runs at a time, the rest wait in order. When the job ends the
 conversation gets the brain output (capped at 200 KB of text, tail cut with a marker) or
-`🤖 job n failed: ...`. The job is killed with all its child processes after `operatorTimeout`.
+`🤖 Sorry, I couldn't finish that: ...`. The job is killed with all its child processes after `operatorTimeout`.
 Operators (in a conversation that passes the allowlist) can send `@<nick> status` (running job, queue) and
 `@<nick> cancel` (or `@<nick> cancel <n>`); from anyone else these are ordinary chat text. A job can be cancelled only from
 the conversation that started it (or by a listed `operators=` identity who is a member of that conversation). `maxJobsPerDay` is a per-operator budget: one operator reaching it does not block another. The capped operator gets one
-`🤖 your daily job limit (n) is reached` per day and is ignored after that; `@<nick> status` shows their own `your jobs today: used/limit`. Jobs do not count against `maxRunsPerHour` /
+`🤖 I've hit today's job limit, try again tomorrow.` per day and is ignored after that; `@<nick> status` shows their own `your jobs today: used/limit`. Jobs do not count against `maxRunsPerHour` /
 `maxRunsPerDay`. Queued and running jobs are not restarted after a restart of `watch`: each affected conversation gets
-`restarted: job n was dropped, please send the request again` (tracked in `jobs-pending.txt`). A failed job's message
+`I restarted and lost your request. Could you send it again?` (tracked in `jobs-pending.txt`). A failed job's message
 is one line, stripped of robot-emoji spoofing and cut at 120 characters. `operatorBrain` is any command (prompt on stdin, reply on
 stdout), e.g. `claude -p --dangerously-skip-permissions` or `codex exec -`.
 

@@ -186,10 +186,10 @@ class PortableTest {
         val delivered = CompletableDeferred<String>()
         runner().submit(room, setOf("a"), announce = {}, deliver = { delivered.complete(it) }, work = { error("🤖 " + "x".repeat(500) + "\nsecond line") })
         val text = withTimeout(5_000) { delivered.await() }
-        assertTrue(text.startsWith("job 1 failed: xxx"), text)
+        assertTrue(text.startsWith("Sorry, I couldn't finish that: xxx"), text)
         assertFalse('\n' in text)
-        assertTrue(text.codePointCount(0, text.length) <= "job 1 failed: ".length + 120)
-        assertEquals("job 2 failed: a b", jobText(2, BrainOutcome.Failed("a\n\n b"), ""))
+        assertTrue(text.codePointCount(0, text.length) <= "Sorry, I couldn't finish that: ".length + 120)
+        assertEquals("Sorry, I couldn't finish that: a b", jobText(BrainOutcome.Failed("a\n\n b"), ""))
     }
 
     @Test
@@ -197,9 +197,9 @@ class PortableTest {
         val gate = CompletableDeferred<Unit>()
         val r = runner()
         r.submit(room, setOf("a"), announce = {}, deliver = {}, work = { gate.await(); BrainOutcome.Output("ok") })
-        assertEquals("job 1 was started in another conversation", r.cancel(1) { it == other })
-        assertTrue(r.status().startsWith("job 1 running"))
-        assertEquals("cancelled job 1", r.cancel(null) { it == room })
+        assertEquals("Job 1 was started in another conversation.", r.cancel(1) { it == other })
+        assertTrue(r.status().startsWith("Working on job 1"))
+        assertEquals("Cancelled job 1.", r.cancel(null) { it == room })
         gate.complete(Unit)
     }
 
@@ -222,7 +222,7 @@ class PortableTest {
         say(other, stranger, "@quagmire cancel")
         assertTrue(replies.last().second.contains("started in another conversation"), replies.toString())
         say(room, member, "@quagmire cancel")
-        assertEquals("cancelled job 1", replies.last().second)
+        assertEquals("Cancelled job 1.", replies.last().second)
         gate.complete(Unit)
     }
 
@@ -238,7 +238,7 @@ class PortableTest {
         val notices = mutableListOf<Pair<Uuid, String>>()
         runner(journal).recoverDropped { c, t -> notices += c to t }
         assertEquals(listOf(room, other), notices.map { it.first })
-        assertTrue(notices.all { it.second.startsWith("restarted: job") && it.second.contains("dropped") })
+        assertTrue(notices.all { it.second.startsWith("I restarted and lost your request") })
         assertFalse(journal.exists())
         gate.complete(Unit)
     }

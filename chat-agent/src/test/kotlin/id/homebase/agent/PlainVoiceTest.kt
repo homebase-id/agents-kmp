@@ -40,12 +40,12 @@ class PlainVoiceTest {
 
     @Test
     fun botJobTextsArePlain() {
-        assertEquals("job 1 failed: boom", jobText(1, BrainOutcome.Failed("boom"), ""))
-        assertEquals("job 1 done (no output)", jobText(1, BrainOutcome.Output(" "), ""))
-        assertEquals("all done", jobText(1, BrainOutcome.Output("🤖 all done"), ""))
+        assertEquals("Sorry, I couldn't finish that: boom", jobText(BrainOutcome.Failed("boom"), ""))
+        assertEquals("Done, nothing more to add.", jobText(BrainOutcome.Output(" "), ""))
+        assertEquals("all done", jobText(BrainOutcome.Output("🤖 all done"), ""))
         val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 1), prefix = "")
-        assertEquals("no jobs", runner.status())
-        assertEquals("no jobs", runner.cancel(null))
+        assertEquals("No jobs right now", runner.status())
+        assertEquals("No jobs right now.", runner.cancel(null))
     }
 
     @Test

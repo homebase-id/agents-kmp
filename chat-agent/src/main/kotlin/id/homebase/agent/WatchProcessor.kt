@@ -320,18 +320,17 @@ class WatchProcessor(
             return done("failed")
         }
         var produced = emptyList<OutFile>()
-        var quiet = false
         runner.submit(
             conversation, operators,
             announce = announce,
-            deliver = { if (!quiet) safeReply(conversation, it, produced) },
+            deliver = { safeReply(conversation, it, produced) },
             schedule = schedule,
             work = {
                 val lease = leaseFor?.invoke(conversation, Tier.OPERATOR, effectiveSender(sorted.last()))
                 try {
-                    runOperator(conversation, prepared, lease).also {
+                    runOperator(conversation, prepared, lease).let {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
-                        quiet = (lease?.sent ?: 0) > 0 && it is BrainOutcome.Output && produced.isEmpty() && classifyReply(it.stdout).kind == ReplyKind.SILENT
+                        if (it is BrainOutcome.Output && (lease?.sent ?: 0) > 0) BrainOutcome.Output(it.stdout, it.files, it.session, true) else it
                     }
                 } finally {
                     prepared.attachments.forEach { if (it.ephemeral) it.wipe() }

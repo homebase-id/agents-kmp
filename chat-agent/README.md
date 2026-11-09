@@ -253,7 +253,7 @@ stays a config knob (`ttsReference`/`ttsReferenceText`, plus `TTS_REFERENCE_DIR`
 
 ### Sidecar install (`deploy/tts/`)
 
-Default model `KittenML/kitten-tts-mini-0.8`: on the G14 a 91-character line takes 6 to 8 s through the sidecar (2 s in a bare bench) in 0.3 GB, fast enough for `callTts`. Set `TTS_MODEL=KittenML/kitten-tts-2` on the service for presets and cloning (about 90 s per sentence, 7.4 GB).
+Default model `KittenML/kitten-tts-mini-0.8`: on the G14 a 91-character line takes 6 to 8 s through the sidecar (2 s in a bare bench) in 0.3 GB, fast enough for `callTts`. Set `TTS_MODEL=KittenML/kitten-tts-2` on the service for presets and cloning: on the CPU about 90 s per sentence in 7.4 GB; with `TTS_DEVICE=cuda` (needs `bitsandbytes` in the venv) the LM loads in 4-bit, about 1.6x slower than real time on a 4 GB GTX 1650 Ti (12 s for 6.4 s of audio), 2.8 GB VRAM plus 4.3 GB RAM, 70 s cold load.
 
 `tts-server.py` (stdlib plus kittenml and soundfile from the experiment venv) listens on a systemd-activated unix socket, serves one
 request at a time with at most 2 waiting (503 beyond), refuses text over 600 characters (413), only reads reference wavs under

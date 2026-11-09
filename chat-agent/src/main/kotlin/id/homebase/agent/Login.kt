@@ -80,7 +80,7 @@ suspend fun login(identityDomain: String, noBrowser: Boolean = false, callbackPo
         )
     val url = "https://$identity/api/owner/v1/youauth/authorize?${authRequest.toQueryString()}"
 
-    println("Open this on any device to approve the Chat Agent app:\n$url\n")
+    println("Open this on any device to approve the bot as the Homebase Chat app:\n$url\n")
     terminalQr(url)?.let { println(it) }
     println("If the page fails to load after you approve, copy its address and paste it here:")
     browserOpener(System.getProperty("os.name"), System.getenv(), noBrowser)?.let { opener ->

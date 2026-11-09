@@ -7,7 +7,8 @@ GET  /health -> {"loaded": bool, "busy": bool}
 Socket: systemd socket activation (LISTEN_FDS, fd 3) or --socket PATH.
 Env: TTS_REPO (experiment repo, default ~/Github/kittytts-voice-exp), TTS_CACHE_DIR (default $TTS_REPO/.cache/huggingface),
      TTS_THREADS (6), TTS_IDLE_EXIT seconds (600), TTS_REFERENCE_DIR (reference wavs must live under it; unset = cloning off),
-     TTS_MODEL (default KittenML/kitten-tts-mini-0.8; KittenML/kitten-tts-2 for presets and cloning), TTS_WEIGHTS (emb4 or packed, default emb4).
+     TTS_MODEL (default KittenML/kitten-tts-mini-0.8; KittenML/kitten-tts-2 for presets and cloning), TTS_WEIGHTS (emb4 or packed, default emb4),
+     TTS_DEVICE (cpu or cuda; cuda loads kitten-tts-2 in 4-bit, needs bitsandbytes).
 """
 import argparse
 import io
@@ -35,6 +36,7 @@ MODEL_ID = os.environ.get("TTS_MODEL", "KittenML/kitten-tts-mini-0.8")
 LIGHT = "kitten-tts-2" not in MODEL_ID
 LIGHT_VOICE = "Bruno"
 WEIGHTS = os.environ.get("TTS_WEIGHTS", "emb4")
+DEVICE = os.environ.get("TTS_DEVICE", "cpu")
 MAX_CHARS = 600
 MAX_BODY = 16 * 1024
 MAX_WAITING = 2
@@ -60,7 +62,39 @@ def load_model():
 
     if LIGHT:
         return KittenTTS(MODEL_ID)
-    return KittenTTS(MODEL_ID, device="cpu", weights=WEIGHTS, cache_dir=CACHE_DIR)
+    if DEVICE == "cuda":
+        quantize_lm_for_small_gpu()
+    return KittenTTS(MODEL_ID, device=DEVICE, weights=WEIGHTS, cache_dir=CACHE_DIR)
+
+
+# ponytail: the 1.7B LM is 3.4 GB in bf16, over a 4 GB card; NF4 brings it to 2.6 GB peak at ~1.6x real time on a GTX 1650 Ti.
+# bf16 compute, not fp16: fp16 overflows to NaN logits in this bf16-trained model.
+def quantize_lm_for_small_gpu():
+    import bitsandbytes as bnb
+    import torch
+    import kittenml.kittentts2.model as km
+
+    build = km.KittenTTS2._build_lm
+
+    def build_nf4(self, lm_dir, weights):
+        lm = build(self, lm_dir, weights)
+
+        def swap(module):
+            for name, child in list(module.named_children()):
+                if isinstance(child, torch.nn.Linear) and name != "lm_head":
+                    q = bnb.nn.Linear4bit(child.in_features, child.out_features, bias=child.bias is not None,
+                                          compute_dtype=torch.bfloat16, quant_type="nf4")
+                    q.weight = bnb.nn.Params4bit(child.weight.data, requires_grad=False, quant_type="nf4")
+                    if child.bias is not None:
+                        q.bias = child.bias
+                    setattr(module, name, q)
+                else:
+                    swap(child)
+
+        swap(lm)
+        return lm
+
+    km.KittenTTS2._build_lm = build_nf4
 
 
 def synthesize(tts, text, voice, preset, reference, reference_text):

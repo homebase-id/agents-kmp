@@ -1,6 +1,7 @@
 package id.homebase.agent
 
 import id.homebase.api.file.JvmFileSystemUtil
+import id.homebase.chat.services.ChatProtocol
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -9,9 +10,10 @@ internal val DIR_PERMS = PosixFilePermissions.fromString("rwx------")
 internal val FILE_PERMS = PosixFilePermissions.fromString("rw-------")
 
 object Profile {
-    const val APP_ID = "b7f3c1e2a94d4e6f8a1d5c0e9b2f7a36"
-    const val APP_NAME = "Chat Agent"
-    const val APP_SLUG = "chat-agent"
+    // odin-core delivers a live-relay call signal only to clients of the sender's app, so the bot must be the Chat app.
+    val APP_ID = ChatProtocol.ChatAppId.toHexString()
+    const val APP_NAME = "Homebase - Chat"
+    const val APP_SLUG = "chat"
 
     // Must run before anything touches SecureStorage, which resolves its directory once.
     fun select(name: String) {

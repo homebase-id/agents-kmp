@@ -1,0 +1,59 @@
+rootProject.name = "agents-kmp"
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+
+pluginManagement {
+    repositories {
+        mavenCentral()
+        google {
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
+            }
+        }
+        gradlePluginPortal()
+    }
+}
+
+plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
+dependencyResolutionManagement {
+    repositories {
+        maven { url = uri("chat-kmp/gradle/local-repo") }
+        google {
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
+            }
+        }
+        mavenCentral()
+    }
+    versionCatalogs {
+        create("libs") { from(files("chat-kmp/gradle/libs.versions.toml")) }
+    }
+}
+
+// chat-kmp modules chat-agent needs, built from the submodule source.
+listOf(
+    "homebase-api",
+    "homebase-chat",
+    "homebase-common",
+    "homebase-upload",
+    "homebase-notifshared",
+    "image-editor-core",
+    "image-editor-ui",
+).forEach { name ->
+    include(":$name")
+    project(":$name").projectDir = file("chat-kmp/$name")
+}
+
+// homebase-api's build script reads :webApp's projectDir for its wasm test assets; an empty
+// project there satisfies that without dragging in the whole app.
+include(":webApp")
+project(":webApp").projectDir = file("chat-kmp/webApp")
+project(":webApp").buildFileName = "none.gradle.kts"
+
+include(":chat-agent")

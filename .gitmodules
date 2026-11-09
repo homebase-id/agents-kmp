@@ -1,0 +1,3 @@
+[submodule "chat-kmp"]
+	path = chat-kmp
+	url = https://github.com/homebase-id/chat-kmp.git

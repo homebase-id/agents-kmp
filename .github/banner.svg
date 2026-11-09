@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="t d">
+  <title id="t">agents-kmp</title>
+  <desc id="d">Headless Homebase agents in Kotlin Multiplatform</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#120E2E"/>
+      <stop offset="0.55" stop-color="#1D1650"/>
+      <stop offset="1" stop-color="#2E1A6B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.45" r="0.55">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.42"/>
+      <stop offset="0.6" stop-color="#6D28D9" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#6D28D9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.08" cy="1" r="0.5">
+      <stop offset="0" stop-color="#4F46E5" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#4F46E5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DDD6FE"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="link" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#A78BFA" stop-opacity="0.15"/>
+      <stop offset="0.5" stop-color="#C4B5FD" stop-opacity="0.65"/>
+      <stop offset="1" stop-color="#67E8F9" stop-opacity="0.2"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#C4B5FD" fill-opacity="0.09"/>
+    </pattern>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#fff" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="1"/>
+    </linearGradient>
+    <mask id="dotmask"><rect width="1280" height="320" fill="url(#fade)"/></mask>
+  </defs>
+
+  <rect width="1280" height="320" fill="url(#bg)"/>
+  <rect width="1280" height="320" fill="url(#glow)"/>
+  <rect width="1280" height="320" fill="url(#glow2)"/>
+  <rect width="1280" height="320" fill="url(#dots)" mask="url(#dotmask)"/>
+
+  <!-- agent network -->
+  <g fill="none" stroke="url(#link)" stroke-width="1.5" stroke-linecap="round">
+    <path d="M820 92 C 880 70, 940 74, 990 112"/>
+    <path d="M990 112 C 1040 150, 1080 150, 1130 128"/>
+    <path d="M820 92 C 860 150, 900 196, 960 218"/>
+    <path d="M960 218 C 1010 236, 1060 230, 1104 206"/>
+    <path d="M990 112 C 975 150, 968 182, 960 218"/>
+    <path d="M1130 128 C 1128 160, 1118 184, 1104 206"/>
+    <path d="M1104 206 C 1140 236, 1180 254, 1216 250" stroke-dasharray="3 6"/>
+    <path d="M1130 128 C 1170 108, 1200 84, 1226 66" stroke-dasharray="3 6"/>
+    <path d="M820 92 C 790 120, 776 160, 770 196" stroke-dasharray="3 6"/>
+  </g>
+
+  <!-- chat bubbles as nodes -->
+  <g>
+    <!-- left agent: bubble -->
+    <path d="M796 72 h48 a14 14 0 0 1 14 14 v12 a14 14 0 0 1 -14 14 h-30 l-12 10 v-10 h-6 a14 14 0 0 1 -14 -14 v-12 a14 14 0 0 1 14 -14 z"
+          fill="#2A1F66" stroke="#A78BFA" stroke-width="1.5"/>
+    <circle cx="808" cy="92" r="3" fill="#C4B5FD"/>
+    <circle cx="820" cy="92" r="3" fill="#C4B5FD" fill-opacity="0.7"/>
+    <circle cx="832" cy="92" r="3" fill="#C4B5FD" fill-opacity="0.45"/>
+
+    <!-- brain hub -->
+    <circle cx="990" cy="112" r="26" fill="#7C3AED" fill-opacity="0.18"/>
+    <circle cx="990" cy="112" r="15" fill="#1F1752" stroke="#C4B5FD" stroke-width="1.5"/>
+    <circle cx="990" cy="112" r="5" fill="#E9D5FF"/>
+
+    <!-- tool node: rounded square -->
+    <rect x="1116" y="114" width="28" height="28" rx="8" fill="#1F1752" stroke="#67E8F9" stroke-width="1.5"/>
+    <path d="M1124 128 h12 M1130 122 v12" stroke="#67E8F9" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- reply bubble (mirrored) -->
+    <path d="M940 200 h44 a14 14 0 0 1 14 14 v10 a14 14 0 0 1 -14 14 h-6 v10 l-12 -10 h-26 a14 14 0 0 1 -14 -14 v-10 a14 14 0 0 1 14 -14 z"
+          fill="#2A1F66" stroke="#A78BFA" stroke-width="1.5"/>
+    <rect x="938" y="213" width="36" height="4" rx="2" fill="#C4B5FD" fill-opacity="0.75"/>
+    <rect x="938" y="222" width="22" height="4" rx="2" fill="#C4B5FD" fill-opacity="0.45"/>
+
+    <!-- second agent -->
+    <circle cx="1104" cy="206" r="9" fill="#1F1752" stroke="#A78BFA" stroke-width="1.5"/>
+    <circle cx="1104" cy="206" r="3" fill="#DDD6FE"/>
+
+    <!-- far nodes -->
+    <circle cx="1216" cy="250" r="4" fill="#67E8F9" fill-opacity="0.6"/>
+    <circle cx="1226" cy="66" r="4" fill="#A78BFA" fill-opacity="0.6"/>
+    <circle cx="770" cy="196" r="3.5" fill="#A78BFA" fill-opacity="0.5"/>
+
+    <!-- message pulses along links -->
+    <circle cx="905" cy="80" r="2.5" fill="#E9D5FF"/>
+    <circle cx="1060" cy="146" r="2.5" fill="#A5F3FC"/>
+    <circle cx="975" cy="165" r="2" fill="#E9D5FF" fill-opacity="0.8"/>
+  </g>
+
+  <!-- wordmark -->
+  <g font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif">
+    <rect x="96" y="104" width="36" height="4" rx="2" fill="url(#accent)"/>
+    <text x="92" y="182" font-size="76" font-weight="700" letter-spacing="-2.5" fill="url(#word)">agents<tspan fill="#A78BFA">-</tspan>kmp</text>
+    <text x="96" y="226" font-size="22" font-weight="500" letter-spacing="0.2" fill="#C9C2F0">Headless Homebase agents in Kotlin Multiplatform</text>
+  </g>
+</svg>

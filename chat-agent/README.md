@@ -534,7 +534,7 @@ app renders them as its own:
 | `send_video` | `path`, `caption`, `replyToId` | `.mp4` up to 5 MB from `mcpFilesDir`; real video message with thumbnail and duration |
 | `send_voice` | `path`, `caption`, `replyToId` | audio file (m4a, mp3, wav, ogg, aac, opus, up to 10 MB) from `mcpFilesDir` as a voice note |
 | `send_view_once` | `path`, `caption` | one image (png, jpeg, gif) or one `.mp4` (up to 5 MB, needs ffmpeg and ffprobe) from `mcpFilesDir` as a view-once message; operator tier only |
-| `send_ui` | `tree`, `fallback` (max 1000 chars), `title` (max 80), `images` (up to 10 files from `mcpFilesDir`, payload keys `chat_web0..9` in order) | an interactive card (dataType 219, `AGENT_UI.md`); the tree is validated with the app's `AgentUiTree.decode` and refused with its reason; returns the message id; refused where the AI disclosure is required; operator tier only |
+| `send_ui` | `tree`, `fallback` (max 1000 chars), `title` (max 80), `images` (up to 10 files from `mcpFilesDir`, payload keys `chat_web0..9` in order) | an interactive card (dataType 219, full schema in `chat-kmp/AGENT_UI_GUIDE.md`: text nodes use `markdown`, display chips are labels so use `select`/`multiSelect` for choices, a root card's `tone` is ignored); the tree is validated with the app's `AgentUiTree.decode` and refused with its reason; returns the message id; refused where the AI disclosure is required; operator tier only |
 | `edit_ui` | `messageId`, `tree`, `fallback`, `title` | replaces one of this identity's cards: re-uploads the `agent_ui` payload and bumps `rev`, so older actions go stale; operator tier only |
 
 On a disclosed send (the `me` profile outside note-to-self) the "AI assistant" disclosure goes into a field recipients

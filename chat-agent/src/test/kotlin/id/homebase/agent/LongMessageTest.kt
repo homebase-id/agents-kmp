@@ -1,6 +1,7 @@
 package id.homebase.agent
 
 import id.homebase.api.client.drives.files.PayloadDescriptor
+import id.homebase.api.HomebaseProtocol
 import id.homebase.api.common.OdinId
 import id.homebase.api.serialization.OdinSystemSerializer
 import id.homebase.api.file.JvmFileOperationsProvider
@@ -29,7 +30,7 @@ class LongMessageTest {
 
     private fun sizerSaysHeader(text: String): Boolean {
         val data = MessageAppData(message = JsonPrimitive(text), deliveryStatus = ChatDeliveryStatus.Sent.value, version = 1)
-        return ChatMessageSizer.shouldEmbedInHeader(OdinSystemSerializer.serialize(data))
+        return HomebaseProtocol.fitsHeaderContent(OdinSystemSerializer.serialize(data))
     }
 
     private fun boundary(unit: String): Pair<String, String> {

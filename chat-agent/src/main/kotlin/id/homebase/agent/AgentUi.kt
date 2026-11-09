@@ -168,10 +168,10 @@ private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <fil
 
 fun agentUiTools(): List<ToolDef> = listOf(
     ToolDef(
-        SEND_UI_TOOL, "Send an interactive card (AGENT_UI.md): a tree of native blocks (text, image, chip, table, progress, button, toggle, textInput, select in columns, rows, cards and lists). Taps come back to you as card actions. Returns the card's message id.",
+        SEND_UI_TOOL, "Send an interactive card: a flat list of native blocks (card, row, column, list, text, image, chip, table, progress, button, toggle, textInput, select, multiSelect). Taps come back to you as card actions. Returns the card's message id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. Rules: text uses `markdown` (never `text`); a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused.",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
-            put("tree", buildJsonObject { put("type", "object"); put("description", "{\"root\":\"id\",\"nodes\":[{\"id\":\"id\",\"type\":\"card\",\"children\":[...]}, ...]}; a button is {\"type\":\"button\",\"label\":\"Approve\",\"action\":{\"id\":\"approve\",\"include\":[\"inputId\"]}}") })
+            put("tree", buildJsonObject { put("type", "object"); put("description", "Flat node list, children are ids: {\"root\":\"c\",\"nodes\":[{\"id\":\"c\",\"type\":\"card\",\"children\":[\"t\",\"b\"]},{\"id\":\"t\",\"type\":\"text\",\"markdown\":\"Post this?\"},{\"id\":\"b\",\"type\":\"button\",\"label\":\"Approve\",\"style\":\"filled\",\"action\":{\"id\":\"approve\",\"include\":[\"inputId\"]}}]}") })
             put("fallback", buildJsonObject { put("type", "string"); put("description", "Plain text shown while it loads, on older apps and when copied, at most 1000 characters") })
             put("title", buildJsonObject { put("type", "string"); put("description", "Optional, at most 80 characters, for the conversation list") })
             put("images", buildJsonObject { put("type", "array"); put("description", "Up to 10 image files in the files directory, referenced in the tree as payloadKey chat_web0, chat_web1, ... in this order"); put("items", buildJsonObject { put("type", "string") }) })

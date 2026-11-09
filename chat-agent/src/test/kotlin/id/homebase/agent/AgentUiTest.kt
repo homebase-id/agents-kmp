@@ -116,7 +116,7 @@ class AgentUiTest {
         val tree = """{"root":"r","nodes":[{"id":"r","type":"text","markdown":"Hello"}]}""".encodeToByteArray()
         val (header, payload) = placeTree(cardDescriptor("Hello", "Hi", 0), tree)
         assertEquals(null, payload)
-        val parsed = MessageContentParser.parse(ChatProtocol.ChatAgentUiMessageDataType, typedHeader(MessageContent.AgentUi(header)).header) as MessageContent.AgentUi
+        val parsed = MessageContentParser.parseForDisplay(ChatProtocol.ChatAgentUiMessageDataType, typedHeader(MessageContent.AgentUi(header)).header, null) as MessageContent.AgentUi
         assertTrue(parsed.inlineTree is id.homebase.chat.agentui.AgentUiTreeResult.Valid)
     }
 

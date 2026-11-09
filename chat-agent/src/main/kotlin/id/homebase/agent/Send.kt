@@ -42,7 +42,7 @@ fun buildMessage(text: String, replyPreview: ReplyPreview? = null, allowBlank: B
     require(allowBlank || text.isNotBlank()) { "message text is empty" }
     val data = MessageAppData(replyPreview = replyPreview, message = JsonPrimitive(text), deliveryStatus = ChatDeliveryStatus.Sent.value, isEdited = edited, version = ChatProtocol.MessageVersionNumberOne)
     val full = OdinSystemSerializer.serialize(data)
-    if (ChatMessageSizer.shouldEmbedInHeader(full)) return BuiltMessage(full, null)
+    if (HomebaseProtocol.fitsHeaderContent(full)) return BuiltMessage(full, null)
     val header = OdinSystemSerializer.serialize(data.copy(message = JsonPrimitive(ChatMessageSizer.preview(data.getMessage()))))
     val size = HomebaseProtocol.encryptedHeaderContentBytes(header)
     require(HomebaseProtocol.fitsHeaderContent(header)) { "message preview too large: $size bytes encrypted, limit is ${HomebaseProtocol.MaxHeaderContentBytes}" }

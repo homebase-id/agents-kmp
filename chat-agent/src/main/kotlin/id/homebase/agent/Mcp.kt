@@ -98,7 +98,7 @@ fun formatMessageLine(msg: ChatMsg): String {
     val text = shown.truncateToCodePoints(MCP_TEXT_CODEPOINTS)
     val id = msg.id.toString().take(ID_PREFIX)
     val hint = if ((msg.isLong && !msg.expanded) || text.length < shown.length) " …[truncated: get_message $id for full text]" else ""
-    return "$id $date ${msg.author}: $text$hint"
+    return "$id $date ${msg.author}: ${replyNote(msg.rawContent)?.let { "$it " }.orEmpty()}$text$hint"
 }
 
 internal fun stringArg(args: JsonObject?, name: String): String? =
@@ -194,7 +194,7 @@ suspend fun toolGetMessage(backend: AgentBackend, args: JsonObject?): ToolReply 
     val msg = backend.fullText(found)
     val date = Instant.ofEpochMilli(msg.userDate).truncatedTo(ChronoUnit.MINUTES).toString().take(16)
     val body = if (msg.expanded) msg.text else msg.display.removeSuffix(" $LONG_MARKER")
-    ToolReply(backend.frame("${msg.id.toString().take(ID_PREFIX)} $date ${msg.author}:\n$body"))
+    ToolReply(backend.frame("${msg.id.toString().take(ID_PREFIX)} $date ${msg.author}:${replyNote(msg.rawContent)?.let { " $it" }.orEmpty()}\n$body"))
 }
 
 suspend fun toolSearchMessages(backend: AgentBackend, args: JsonObject?): ToolReply = guarded {
@@ -301,7 +301,7 @@ private val BASE_TOOLS: List<ToolDef> = listOf(
     ToolDef("list_conversations", "List readable conversations: id, title, member count.", buildJsonObject {}, scoped = false) { b, _ -> toolListConversations(b) },
     ToolDef("get_conversation", "Show a conversation's title, members and whether sending is allowed.", buildJsonObject { put("conversationId", CONVERSATION_PROP) }, listOf("conversationId")) { b, a -> toolGetConversation(b, a) },
     ToolDef(
-        "read_messages", "Read recent messages, oldest first: '<id8> <minute> <author>: <text>'. A line ending '…[truncated: get_message <id8> …]' is cut; call get_message for the full text.",
+        "read_messages", "Read recent messages, oldest first: '<id8> <minute> <author>: [(replying to <id8> [author]: \"quote\")] <text>'; get_message <id8> shows a replied-to message in full. A line ending '…[truncated: get_message <id8> …]' is cut; call get_message for the full text.",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
             put("limit", prop("integer", "Max 50, default 20"))

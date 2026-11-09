@@ -38,6 +38,7 @@ fun buildPrompt(
     val d = "untrusted_discussion_$nonce"
     fun clean(text: String) = text.replace(nonce, "")
     fun stamp(m: ChatMsg) = if (timed) "${TIME_FORMAT.format(java.time.Instant.ofEpochMilli(m.userDate))} " else ""
+    fun reply(m: ChatMsg) = replyNote(m.rawContent)?.let { clean(it) + " " }.orEmpty()
     fun quoted(m: ChatMsg) = clean(m.shown()).replace(LINE_BREAK, "\n    | ")
     if (header != null) {
         appendLine(header)
@@ -59,13 +60,13 @@ fun buildPrompt(
     val ids = triggers.map { it.id }.toSet()
     if (discussion.isNotEmpty()) {
         appendLine("<$d> (${clean(discussionHeading)})")
-        discussion.filter { it.id !in ids }.takeLast(HISTORY_LIMIT).forEach { appendLine("${stamp(it)}[${it.author}] ${quoted(it)}") }
+        discussion.filter { it.id !in ids }.takeLast(HISTORY_LIMIT).forEach { appendLine("${stamp(it)}[${it.author}] ${reply(it)}${quoted(it)}") }
         appendLine("</$d>")
         appendLine()
     }
     appendLine("<$h> (recent messages, oldest first)")
     history.filter { it.id !in ids }.takeLast(historyLimit).forEach {
-        appendLine("${stamp(it)}[${it.author}] ${clean(it.shown())}")
+        appendLine("${stamp(it)}[${it.author}] ${reply(it)}${clean(it.shown())}")
     }
     appendLine("</$h>")
     appendLine()
@@ -80,7 +81,7 @@ fun buildPrompt(
     }
     appendLine("<$t> ($triggerHeader)")
     triggers.forEach { trigger ->
-        appendLine("[${trigger.author}] ${clean(trigger.shown())}")
+        appendLine("[${trigger.author}] ${reply(trigger)}${clean(trigger.shown())}")
         if (trigger.id in omittedParents) appendLine("[replied-to message from a non-operator omitted]")
         attachments.withIndex().filter { !it.value.parent && it.value.msgId == trigger.id }.forEach { (i, a) ->
             describeAttachment(i + 1, a, ::clean).forEach(::appendLine)

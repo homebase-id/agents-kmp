@@ -184,6 +184,13 @@ fun replyParentId(rawContent: String?): Uuid? = runCatching {
     OdinSystemSerializer.deserialize<MessageAppData>(rawContent.orEmpty()).replyPreview?.replyUniqueId
 }.getOrNull()
 
+fun replyNote(rawContent: String?): String? = runCatching {
+    OdinSystemSerializer.deserialize<MessageAppData>(rawContent.orEmpty()).replyPreview
+}.getOrNull()?.let { r ->
+    val quote = r.message.replace(Regex("\\s+"), " ").trim()
+    "(replying to ${r.replyUniqueId.toString().take(ID_PREFIX)} [${r.authorOdinId}]${if (quote.isEmpty()) "" else ": \"$quote\""})"
+}
+
 class Attachment(
     val msgId: Uuid,
     val parent: Boolean,

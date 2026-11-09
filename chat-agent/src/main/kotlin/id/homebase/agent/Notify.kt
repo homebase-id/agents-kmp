@@ -309,9 +309,9 @@ class OwnerNotifier(
     }
 }
 
-fun jobNotice(report: JobReport, title: String, ownerConversation: Uuid?, afterMs: Long): Pair<Urgency, String>? {
+fun jobNotice(report: JobReport, title: String, ownerConversation: Uuid?, afterMs: Long, ownerInChat: Boolean = false): Pair<Urgency, String>? {
     val failed = report.status == JobStatus.FAILED
-    val elsewhere = report.conversation != ownerConversation
+    val elsewhere = report.conversation != ownerConversation && !ownerInChat
     val worth = (elsewhere && (failed || report.durationMs >= afterMs)) || (report.schedule != null && failed)
     if (!worth) return null
     val label = if (report.schedule != null) "scheduled task ${report.schedule} (job ${report.id})" else "job ${report.id}"

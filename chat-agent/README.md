@@ -149,7 +149,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | maxOwnerCallsPerDay | calls placed to the owner in any 24 h, persisted in `owner-calls.txt`; 0 turns calls off | 3 |
 | ownerQuietHours | `HH:MM-HH:MM` in `timezone` (may wrap midnight), none by default. No voice notes for attention notices in it, and no calls unless `urgentOverridesQuiet` | none |
 | urgentOverridesQuiet | `true` lets urgent notices voice and call during quiet hours; `false` skips them (the text still goes) | true |
-| notifyJobsAfter | a job that ran in the owner's own chat is only announced again when it took at least this long; jobs from any other conversation always are | 2m |
+| notifyJobsAfter | a job in a conversation the owner is not in is announced to the owner when it failed or took at least this long; jobs in conversations the owner is in are never re-announced (only a failed scheduled run is) | 2m |
 | voiceReplies | `off` or `mirror`: answer a voice-note trigger with a voice note, text as its caption | off |
 | maxVoicePerDay | voice replies per rolling 24 h, shared by the tool and `mirror`, kept in `voice.txt` | 20 |
 | lockedTools | comma list, default empty. `chat` gives the locked brain the chat tools below (claude default brain only; a custom `brain` gets the env vars and `{mcp}`). Unknown values warn and are ignored | none |
@@ -289,8 +289,8 @@ With no such chat it logs `owner has no 1:1 with the bot` and the tool returns a
   the owner in that chat also cancels it; read receipts are not used. Escalations survive a restart (an overdue one waits a minute
   first so replies sent while the bot was down are read) and are dropped after 24 h. The call itself sits behind `OwnerCaller`; the
   default does nothing and reports `unavailable`, which does not use the daily budget.
-- Operator jobs finishing, failing or being cancelled notify the owner (`INFO`, failures `ATTENTION`) unless the job ran in the owner's
-  own chat and took less than `notifyJobsAfter`. A scheduled run that fails always notifies. A job dropped by a restart is relayed too.
+- Operator jobs in conversations the owner is not in notify the owner when they fail or take at least `notifyJobsAfter` (`INFO`,
+  failures `ATTENTION`); the owner already sees jobs in their own chats and groups. A scheduled run that fails always notifies. A job dropped by a restart is relayed too.
 - The operator prompt tells the brain to use `attention` when it is blocked on a decision only the owner can make, and `urgent` only
   for something that cannot wait (prod down, data at risk, a deadline).
 

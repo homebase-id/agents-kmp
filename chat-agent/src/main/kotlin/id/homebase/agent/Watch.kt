@@ -98,7 +98,8 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             onFinished = notifier?.let { n ->
                 { report ->
                     val owned = n.ownerConversation()
-                    jobNotice(report, config.allowlist.title(report.conversation) ?: report.conversation.toString().take(ID_PREFIX), owned, config.notifyJobsAfterMs)
+                    jobNotice(report, config.allowlist.title(report.conversation) ?: report.conversation.toString().take(ID_PREFIX), owned, config.notifyJobsAfterMs,
+                        ownerInChat = config.allowlist.info(report.conversation)?.members?.contains(n.owner) == true)
                         ?.let { (urgency, text) -> n.notify(text, urgency, "job ${report.id}") }
                 }
             },

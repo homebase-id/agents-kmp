@@ -489,6 +489,9 @@ class NotifyTest {
         assertNull(jobNotice(report(ownerConv, JobStatus.DONE, 1, schedule = "ab12"), "owner", ownerConv, 2 * minute))
         assertEquals(Urgency.INFO to "job 3 cancelled in ops", jobNotice(report(elsewhere, JobStatus.CANCELLED, 3 * minute, ""), "ops", ownerConv, 2 * minute))
         assertEquals(Urgency.INFO to "job 3 done in ops", jobNotice(report(elsewhere, JobStatus.DONE, 3 * minute, ""), "ops", ownerConv, 2 * minute))
+        assertNull(jobNotice(report(elsewhere, JobStatus.DONE, 30 * minute), "group", ownerConv, 2 * minute, ownerInChat = true))
+        assertNull(jobNotice(report(elsewhere, JobStatus.FAILED, 1, "boom"), "group", ownerConv, 2 * minute, ownerInChat = true))
+        assertEquals(Urgency.ATTENTION to "scheduled task ab12 (job 3) failed in group: boom", jobNotice(report(elsewhere, JobStatus.FAILED, 1, "boom", "ab12"), "group", ownerConv, 2 * minute, ownerInChat = true))
     }
 
     @Test

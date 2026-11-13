@@ -31,6 +31,15 @@ class ConfigTest {
     }
 
     @Test
+    fun operatorSettleMsDefaultsAndParses() {
+        assertEquals(3_000L, parseConfig("", owner).operatorSettleMs)
+        assertEquals(0L, parseConfig("operatorSettleMs=0", owner).operatorSettleMs)
+        assertEquals(1_500L, parseConfig("operatorSettleMs=1500", owner).operatorSettleMs)
+        assertEquals(5_000L, parseConfig("operatorSettleMs=5s", owner).operatorSettleMs)
+        assertFailsWith<IllegalArgumentException> { parseConfig("operatorSettleMs=soon", owner) }
+    }
+
+    @Test
     fun callBrainIsOptional() {
         assertNull(parseConfig("", owner).callBrain)
         assertEquals("claude -p --model sonnet", parseConfig("callBrain=claude -p --model sonnet", owner).callBrain)

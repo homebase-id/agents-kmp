@@ -43,6 +43,7 @@ const val DEFAULT_MAX_RUNS_PER_HOUR = 20
 const val DEFAULT_MAX_RUNS_PER_DAY = 100
 const val DEFAULT_OPERATOR_TIMEOUT_MS = 30 * 60_000L
 const val DEFAULT_MAX_JOBS_PER_DAY = 20
+const val DEFAULT_OPERATOR_SETTLE_MS = 3_000L
 const val DEFAULT_TTS_VOICE = "Bruno"
 const val MAX_CALL_MINUTES = 120
 const val DEFAULT_PERSONA_TTS_VOICE = "Marcus"
@@ -85,6 +86,7 @@ class AgentConfig(
     val operatorContext: OperatorContext = OperatorContext.ALL,
     val operatorTimeoutMs: Long = DEFAULT_OPERATOR_TIMEOUT_MS,
     val maxJobsPerDay: Int = DEFAULT_MAX_JOBS_PER_DAY,
+    val operatorSettleMs: Long = DEFAULT_OPERATOR_SETTLE_MS,
     val operatorSession: Boolean = true,
     val sessionWarmMs: Long? = null,
     val sessionMaxTokens: Int = DEFAULT_SESSION_MAX_TOKENS,
@@ -291,6 +293,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             parseDurationMs(it) ?: throw IllegalArgumentException("invalid operatorTimeout '$it': use e.g. 90s, 30m, 2h")
         } ?: DEFAULT_OPERATOR_TIMEOUT_MS,
         maxJobsPerDay = int("maxJobsPerDay", DEFAULT_MAX_JOBS_PER_DAY),
+        operatorSettleMs = str("operatorSettleMs")?.let {
+            it.trim().toLongOrNull()?.takeIf { ms -> ms >= 0 } ?: parseDurationMs(it) ?: throw IllegalArgumentException("invalid operatorSettleMs '$it': milliseconds (3000), a duration (3s), or 0 to disable")
+        } ?: DEFAULT_OPERATOR_SETTLE_MS,
         operatorSession = !str("operatorSession").equals("off", ignoreCase = true),
         sessionWarmMs = str("sessionWarm")?.let {
             parseDurationMs(it) ?: throw IllegalArgumentException("invalid sessionWarm '$it': use e.g. 4m, 55m, 1h")

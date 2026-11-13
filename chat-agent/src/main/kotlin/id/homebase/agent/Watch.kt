@@ -94,7 +94,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     }
     val jobs = config.operatorBrain?.let {
         JobRunner(
-            background, JobLedger(File(dir, "jobs.txt"), config.maxJobsPerDay), ::log, prefix = config.replyPrefix, journal = File(dir, "jobs-pending.txt"), ackDelayMs = JOB_ACK_DELAY_MS,
+            background, JobLedger(File(dir, "jobs.txt"), config.maxJobsPerDay), ::log, prefix = config.replyPrefix, journal = File(dir, "jobs-pending.txt"), ackDelayMs = JOB_ACK_DELAY_MS, settleMs = config.operatorSettleMs,
             onFinished = notifier?.let { n ->
                 { report ->
                     val owned = n.ownerConversation()

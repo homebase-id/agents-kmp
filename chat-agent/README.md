@@ -120,6 +120,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | sessionMaxTurns | start fresh after this many jobs in one session | 30 |
 | timezone | IANA zone id (e.g. `Europe/Oslo`) used for schedule times; invalid is a startup error | system zone |
 | maxJobsPerDay | operator jobs per day PER OPERATOR (keyed by the server-set sender, persisted in `jobs.txt`; separate from `maxRunsPerDay`) | 20 |
+| operatorSettleMs | an operator job waits this long after its last trigger before it starts; more messages from the same operators in that conversation join the waiting job (one run, one reply, one job charge) and restart the wait. Milliseconds or a duration (`3s`); `0` starts at once | 3000 |
 | bot | true for a bot identity | false |
 | owner | odinId allowed to summon the bot. With `operatorBrain` it is also who the bot reaches out to (see Reaching the owner); it must be listed in `operators` or that feature stays off with a warning | none |
 | listenRooms | bot only: comma list of conversation uuids where untagged messages may also get a reply (locked tier, model may answer `PASS` to stay quiet); must also be allowed by `allowConversations` | none |
@@ -611,7 +612,7 @@ skip) and are not repeated by the final output: if the run already sent somethin
 
 With `operatorBrain` set, an operator-tier trigger does not run inline. It becomes a background job so
 `watch` keeps answering locked-tier messages meanwhile. Only if the job is still running or waiting after a minute does the agent post `🤖 On it, I'll get back to you shortly.`
-(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; scheduled jobs never post it; one job runs at a time, the rest wait in order. When the job ends the
+(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; scheduled jobs never post it; one job runs at a time, the rest wait in order. Messages that arrive while a job is still waiting to start (it is queued, or within `operatorSettleMs` of the last message) join it instead of becoming another job; the prompt is built when the job starts, so it sees all of them; a running job is never changed, messages sent during it make one follow-up job. When the job ends the
 conversation gets the brain output (capped at 200 KB of text, tail cut with a marker) or
 `🤖 Sorry, I couldn't finish that: ...`. The job is killed with all its child processes after `operatorTimeout`.
 Operators (in a conversation that passes the allowlist) can send `@<nick> status` (running job, queue) and

@@ -22,9 +22,12 @@ class JobRunner(
     private val journal: File? = null,
     private val ackDelayMs: Long = 0,
     private val onFinished: (suspend (JobReport) -> Unit)? = null,
+    // a job that takes joins waits this long after its last trigger before it may start
+    private val settleMs: Long = 0,
 ) {
-    private class Job(val id: Int, val conversation: Uuid, val operators: Set<String>, val work: suspend () -> BrainOutcome, val deliver: suspend (String) -> Unit, val schedule: String?) {
+    private class Job(val id: Int, val conversation: Uuid, val operators: Set<String>, val work: suspend () -> BrainOutcome, val deliver: suspend (String) -> Unit, val schedule: String?, val join: ((List<ChatMsg>) -> Unit)?) {
         var ready = false
+        var settleTimer: kotlinx.coroutines.Job? = null
         @Volatile var userCancelled = false
         var startedAt = 0L
         var coroutine: kotlinx.coroutines.Job? = null
@@ -42,6 +45,7 @@ class JobRunner(
         announce: suspend (String) -> Unit,
         deliver: suspend (String) -> Unit,
         schedule: String? = null,
+        join: ((List<ChatMsg>) -> Unit)? = null,
         work: suspend () -> BrainOutcome,
     ): String {
         val accepted = synchronized(lock) {
@@ -49,7 +53,7 @@ class JobRunner(
                 null
             } else {
                 operators.forEach(ledger::record)
-                val job = Job(nextId++, conversation, operators, work, deliver, schedule)
+                val job = Job(nextId++, conversation, operators, work, deliver, schedule, join.takeIf { schedule == null })
                 val ahead = queue.lastOrNull() ?: running
                 queue.addLast(job)
                 journal?.appendText("+\t${job.id}\t$conversation\n")
@@ -86,7 +90,7 @@ class JobRunner(
             val late = synchronized(lock) {
                 when {
                     running === job -> ackText(null)
-                    job in queue -> ackText(running?.id ?: queue.first().id)
+                    job in queue -> ackText(running?.id ?: queue.first().id.takeIf { it != job.id })
                     else -> null
                 }
             }
@@ -95,7 +99,32 @@ class JobRunner(
         release(job)
     }
 
-    private fun release(job: Job) = synchronized(lock) { job.ready = true; startNext() }
+    private fun release(job: Job) = synchronized(lock) { settle(job) }
+
+    // under lock: ready now, or after settleMs of quiet for a job that takes joins
+    private fun settle(job: Job) {
+        job.settleTimer?.cancel()
+        if (settleMs <= 0 || job.join == null) {
+            job.ready = true
+            startNext()
+            return
+        }
+        job.ready = false
+        job.settleTimer = scope.launch {
+            delay(settleMs)
+            synchronized(lock) { if (job in queue) { job.ready = true; startNext() } }
+        }
+    }
+
+    // triggers join a job that is still waiting (not running) for the same conversation and operators: no new job, ack or charge
+    fun merge(conversation: Uuid, operators: Set<String>, triggers: List<ChatMsg>): Boolean = synchronized(lock) {
+        val job = queue.lastOrNull { it.join != null && it.conversation == conversation && it.operators == operators } ?: return false
+        job.join!!(triggers)
+        // not yet released: release() starts the settle timer after the ack
+        if (job.ready || job.settleTimer != null) settle(job)
+        log("$conversation ${triggers.size} trigger(s) joined waiting job ${job.id}")
+        true
+    }
 
     fun canRun(operator: String) = ledger.allows(operator)
 
@@ -201,6 +230,7 @@ class JobRunner(
         } else {
             queue.remove(job)
             job.ackTimer?.cancel()
+            job.settleTimer?.cancel()
             journalDrop(job)
         }
         tagged(prefix, "Cancelled job $target.")

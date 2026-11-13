@@ -28,6 +28,7 @@ class JobsTest {
     private class Rig(
         val self: OdinId, val op: OdinId, val rando: OdinId, val dm: Uuid, val dm2: Uuid, scope: CoroutineScope,
         maxJobs: Int = 10,
+        settleMs: Long = 0,
         val operatorWork: suspend (String) -> BrainOutcome,
     ) {
         val started = CopyOnWriteArrayList<String>()
@@ -42,7 +43,7 @@ class JobsTest {
             val config = AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x", maxJobsPerDay = maxJobs)
             harness = TestHarness(
                 config, identity = self.toString(),
-                jobs = JobRunner(scope, JobLedger(null, maxJobs), prefix = ""),
+                jobs = JobRunner(scope, JobLedger(null, maxJobs), prefix = "", settleMs = settleMs),
                 brainFn = { p, t, _ -> if (t == Tier.OPERATOR) { started += p; operatorWork(p) } else BrainOutcome.Output("pong") },
             )
         }
@@ -53,7 +54,7 @@ class JobsTest {
         fun texts() = replies.map { it.second }
     }
 
-    private fun rig(maxJobs: Int = 10, work: suspend (String) -> BrainOutcome) = Rig(self, op, rando, dm, dm2, scope, maxJobs, work)
+    private fun rig(maxJobs: Int = 10, settleMs: Long = 0, work: suspend (String) -> BrainOutcome) = Rig(self, op, rando, dm, dm2, scope, maxJobs, settleMs, work)
 
     private suspend fun until(what: String, cond: () -> Boolean) {
         try {
@@ -247,5 +248,72 @@ class JobsTest {
         runner.submit(dm, setOf("op"), {}, { done += it }) { BrainOutcome.Output("one") }
         runner.submit(dm, setOf("op"), {}, { done += it }) { BrainOutcome.Output("two") }
         until("both jobs") { done.size == 2 }
+    }
+
+    @Test
+    fun aBurstOfTriggersBecomesOneJobWithAllOfThem() = runBlocking<Unit> {
+        val r = rig(settleMs = 500) { BrainOutcome.Output("one answer") }
+        r.say(dm, op, "@quagmire qqone")
+        delay(100)
+        r.say(dm, op, "@quagmire qqtwo")
+        delay(100)
+        r.say(dm, op, "@quagmire qqthree")
+        delay(350)
+        assertTrue(r.started.isEmpty(), "each merge restarts the settle timer")
+        until("job ran") { "one answer" in r.texts() }
+        delay(300)
+        assertEquals(1, r.started.size)
+        val p = r.started.single()
+        assertTrue(p.indexOf("qqone") in 0 until p.indexOf("qqtwo") && p.indexOf("qqtwo") < p.indexOf("qqthree"), p)
+        assertEquals(listOf("On it, I'll get back to you shortly.", "one answer"), r.texts())
+        r.say(dm, op, "@quagmire status")
+        assertTrue(r.texts().last().endsWith("your jobs today: 1/10"), r.texts().last())
+    }
+
+    @Test
+    fun triggersDuringARunMakeExactlyOneFollowUpJob() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val r = rig(settleMs = 100) { p -> if ("alpha" in p && "beta" !in p) gate.await(); BrainOutcome.Output("done ${r0n(p)}") }
+        r.say(dm, op, "@quagmire alpha")
+        until("first started") { r.started.size == 1 }
+        r.say(dm, op, "@quagmire beta")
+        r.say(dm, op, "@quagmire gamma")
+        delay(300)
+        assertEquals(1, r.started.size, "the running job is untouched and the follow-up waits")
+        gate.complete(Unit)
+        until("follow-up ran") { r.started.size == 2 && r.texts().count { it.startsWith("done") } == 2 }
+        delay(200)
+        assertEquals(2, r.started.size)
+        assertTrue("beta" in r.started[1] && "gamma" in r.started[1], r.started[1])
+        assertEquals(1, r.texts().count { it.startsWith("Got it.") }, r.texts().toString())
+    }
+
+    private fun r0n(prompt: String) = if ("beta" in prompt) 2 else 1
+
+    @Test
+    fun settleZeroStartsAJobImmediately() = runBlocking<Unit> {
+        val slow = rig(settleMs = 10_000) { BrainOutcome.Output("late") }
+        slow.say(dm, op, "@quagmire wait")
+        delay(300)
+        assertTrue(slow.started.isEmpty())
+        val r = rig(settleMs = 0) { BrainOutcome.Output("now") }
+        r.say(dm, op, "@quagmire go")
+        withTimeout(1_000) { while (r.started.isEmpty()) delay(10) }
+        until("reply") { "now" in r.texts() }
+    }
+
+    @Test
+    fun scheduledJobsNeverMergeOrSettle() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val done = CopyOnWriteArrayList<String>()
+        val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 10), prefix = "", settleMs = 10_000)
+        val joined = CopyOnWriteArrayList<ChatMsg>()
+        runner.submit(dm2, setOf("op"), {}, { done += it }, schedule = "s0", join = { joined += it }) { gate.await(); BrainOutcome.Output("blocker") }
+        runner.submit(dm, setOf("op"), {}, { done += it }, schedule = "s1", join = { joined += it }) { BrainOutcome.Output("scheduled") }
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@quagmire hi", 1L, sender = op)
+        assertFalse(runner.merge(dm, setOf("op"), listOf(trigger)))
+        assertTrue(joined.isEmpty())
+        gate.complete(Unit)
+        until("scheduled ran without a settle wait") { "scheduled" in done }
     }
 }

@@ -142,6 +142,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | ttsTimeout | e.g. `240s`; the command is killed after this | 240s |
 | ttsMaxChars | the spoken text is cut to this many characters (1 to 600; about 1 s of synthesis per character plus a 47 s cold start must fit in `ttsTimeout`, else a warning) | 150 |
 | callTts | command for live call speech, same contract as `tts=` (`<cmd> "<text file>" "<out file>"`, m4a out; `speak.sh` works). Default: the `tts=` command. A live conversation needs a fast engine here, see Choosing a fast callTts engine; 30 s limit per sentence | `tts` |
+| callBrain | command for live call turns and the call notes, same contract as `operatorBrain` (`{mcp}`, `{session}`); use it to run a faster model on calls than for jobs. Default: `operatorBrain` | `operatorBrain` |
 | callFiller | text played once while a reply is being made (synthesized once at call start, kept in memory only) | `Hang on.` |
 | callMaxMinutes | a call is ended after this long (1 to 120) | 15 |
 | callConverse | `on` or `off`: after an urgent escalation call plays its message, keep listening and answering until the call ends | on |

@@ -6,7 +6,7 @@ Headless Homebase agents built on the chat-kmp libraries, running on the JVM.
 
 | Folder | What it is |
 |---|---|
-| [`chat-agent/`](chat-agent/README.md) | A Homebase Chat agent: watches conversations, summons a brain (`claude -p`) when addressed, and gives it chat tools over MCP. Runs as **Steve** (marketing) and **Quagmire**. |
+| [`chat-agent/`](chat-agent/README.md) | A Homebase Chat agent: watches conversations, summons a brain (`claude -p`) when addressed, and gives it chat tools over MCP. |
 | `chat-kmp/` | Git submodule. Gradle builds `homebase-api`, `homebase-chat` and their project dependencies from its source, with its version catalog. Nothing is published to Maven. |
 
 The chat-agent has two tiers. Operators get a privileged brain with the full environment. Everyone else gets a locked brain, which has chat tools only when `lockedTools=chat` is set. It can also send typed messages (polls, events, groodles, contacts, locations, view-once media), interactive agent UI cards, schedules, an approval gate for publishing, voice notes and replies, and calls. See [`chat-agent/README.md`](chat-agent/README.md) for configuration, security, and the full tool list.
@@ -37,41 +37,7 @@ The watcher holds the credentials and makes every call. Each brain run gets its 
 
 ## Deploy
 
-The marketing agent runs in rootless podman as a `marketing` user on a Linux host. Set `HOST` to that `user@host`.
-
-<details>
-<summary>Deploy and rollback steps</summary>
-
-From your machine:
-
-```bash
-git rev-parse --short HEAD   # <sha> for the rollback tag below
-./gradlew :chat-agent:distTar
-scp chat-agent/build/distributions/chat-agent.tar.gz $HOST:~/chat-agent.tar.gz
-ssh $HOST
-```
-
-On the box, as `marketing`:
-
-```bash
-podman tag localhost/marketing-agent:latest localhost/marketing-agent:pre-<sha>   # rollback point
-cd ~/setup && rm -rf chat-agent && tar xzf ~/chat-agent.tar.gz
-cp chat-agent/deploy/marketing/* .   # agent.conf is only installed when ~/data has none
-bash install-user.sh                 # podman build, quadlet install, daemon-reload
-systemctl --user restart marketing-agent
-journalctl --user -u marketing-agent -f
-```
-
-**Rollback:**
-
-```bash
-podman tag localhost/marketing-agent:pre-<sha> localhost/marketing-agent:latest
-systemctl --user restart marketing-agent
-```
-
-**First-time box setup** (user, subuids, egress rules): `sudo bash setup-root.sh` from the same folder.
-
-</details>
+Build the tarball with `./gradlew :chat-agent:distTar` (`chat-agent/build/distributions/chat-agent.tar.gz`, only a JDK 21 is needed on the box) and run it as a systemd service or a rootless podman quadlet: see `chat-agent/deploy/` and the Deploy section of [`chat-agent/README.md`](chat-agent/README.md). Keep a tagged copy of the previous image or tarball as the rollback point.
 
 ## Bumping chat-kmp
 

@@ -31,6 +31,12 @@ class ConfigTest {
     }
 
     @Test
+    fun callBrainIsOptional() {
+        assertNull(parseConfig("", owner).callBrain)
+        assertEquals("claude -p --model sonnet", parseConfig("callBrain=claude -p --model sonnet", owner).callBrain)
+    }
+
+    @Test
     fun ttsDefaultsAndPersonaVoice() {
         val off = parseConfig("", owner)
         assertNull(off.tts)

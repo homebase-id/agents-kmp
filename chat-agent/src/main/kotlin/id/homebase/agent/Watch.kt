@@ -114,18 +114,19 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val operatorBrain = config.operatorBrain
     val transcribeCommand = config.transcribe
     if (agentCalls != null && operatorBrain != null && transcribeCommand != null) {
+        val callBrain = config.callBrain ?: operatorBrain
         val ownerChat = { peer: OdinId -> config.allowlist.directWith(session.identity, peer) }
         agentCalls.hooks = CallHooks(
             transcribe = shellTranscriber(transcribeCommand, ::log, emptyOk = true),
             brain = { peer, prompt ->
                 val lease = ownerChat(peer)?.let { chatTools?.lease(it, Tier.OPERATOR, peer) }
                 try {
-                    runBrain(Brain(operatorBrain), prompt, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, lease = lease, mcpGroup = config.operatorGroup)
+                    runBrain(Brain(callBrain), prompt, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, lease = lease, mcpGroup = config.operatorGroup)
                 } finally {
                     lease?.close()
                 }
             },
-            summarize = { _, prompt -> runBrain(Brain(operatorBrain), prompt, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd) },
+            summarize = { _, prompt -> runBrain(Brain(callBrain), prompt, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd) },
             command = { peer, command ->
                 val chat = ownerChat(peer)
                 sharedCommandText(command, jobs, sessionStore, chat, peer.toString(), ownsJob(chat, true, config.allowlist, peer))

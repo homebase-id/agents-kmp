@@ -115,6 +115,8 @@ class AgentConfig(
     val notifyJobsAfterMs: Long = DEFAULT_NOTIFY_JOBS_AFTER_MS,
     val calls: Boolean = false,
     val callTts: String? = null,
+    // ponytail: same command contract as operatorBrain; only the model flag usually differs
+    val callBrain: String? = null,
     val callFiller: String = DEFAULT_CALL_FILLER,
     val callMaxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
     val callConverse: Boolean = true,
@@ -325,6 +327,7 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         } ?: DEFAULT_NOTIFY_JOBS_AFTER_MS,
         calls = callsOn,
         callTts = str("callTts") ?: tts,
+        callBrain = str("callBrain"),
         callFiller = str("callFiller") ?: DEFAULT_CALL_FILLER,
         callMaxMinutes = callMinutes,
         callConverse = converseMode != "off",

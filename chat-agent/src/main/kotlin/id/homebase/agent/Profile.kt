@@ -4,10 +4,12 @@ import id.homebase.api.file.JvmFileSystemUtil
 import id.homebase.chat.services.ChatProtocol
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
 
 internal val DIR_PERMS = PosixFilePermissions.fromString("rwx------")
 internal val FILE_PERMS = PosixFilePermissions.fromString("rw-------")
+private val EXEC_FILE_PERMS = PosixFilePermissions.fromString("rwx------")
 
 object Profile {
     // odin-core delivers a live-relay call signal only to clients of the sender's app, so the bot must be the Chat app.
@@ -28,7 +30,16 @@ object Profile {
         dir.mkdirs()
         dir.parentFile?.let { runCatching { Files.setPosixFilePermissions(it.toPath(), DIR_PERMS) } }
         dir.walkTopDown().forEach {
-            runCatching { Files.setPosixFilePermissions(it.toPath(), if (it.isDirectory) DIR_PERMS else FILE_PERMS) }
+            // group/other bits always go; an owner-executable file (an operator script, e.g. for publishCommand) stays 0700
+            runCatching {
+                val p = it.toPath()
+                val perms = when {
+                    it.isDirectory -> DIR_PERMS
+                    PosixFilePermission.OWNER_EXECUTE in Files.getPosixFilePermissions(p) -> EXEC_FILE_PERMS
+                    else -> FILE_PERMS
+                }
+                Files.setPosixFilePermissions(p, perms)
+            }
         }
     }
 

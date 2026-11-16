@@ -139,6 +139,67 @@ class ApprovalsTest {
     }
 
     @Test
+    fun formatLinkAndFirstCommentAreHashedAndOldPostsKeepTheirHash() {
+        val r = Rig()
+        // the hash a post without the newer fields had before they were added: pending requests from then still match
+        assertEquals("00b63324947db469e7b0c6a1d3ef8d55fc98a80df62fbf7dde6e4e85e84e00e5", postHash(r.post))
+        val base = """"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"]"""
+        File(r.post, POST_FILE).writeText("{$base,\"format\":\"carousel\"}")
+        val carousel = postHash(r.post)
+        assertNotEquals("00b63324947db469e7b0c6a1d3ef8d55fc98a80df62fbf7dde6e4e85e84e00e5", carousel)
+        File(r.post, POST_FILE).writeText("{$base,\"format\":\"images\"}")
+        assertNotEquals(carousel, postHash(r.post))
+        for (extra in listOf("\"link\":\"https://example.com\"", "\"first_comment\":\"hi\"")) {
+            File(r.post, POST_FILE).writeText("{$base,\"format\":\"carousel\",$extra}")
+            assertNotEquals(carousel, postHash(r.post), extra)
+        }
+        File(r.post, POST_FILE).writeText("{$base,\"format\":\"carousel\",\"approved_by\":\"op\",\"buffer\":{\"id\":\"1\"}}")
+        assertEquals(carousel, postHash(r.post))
+    }
+
+    @Test
+    fun formatChangeAfterRequestBlocksApprove() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.request()
+        File(r.post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"],"format":"carousel"}""")
+        r.say(op, "@quagmire approve $id")
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+    }
+
+    @Test
+    fun pdfIsSentAndEveryHashedFileIsListed() = runBlocking<Unit> {
+        val r = Rig()
+        val pdf = "%PDF-1.4 carousel".toByteArray()
+        File(r.post, "carousel.pdf").writeBytes(pdf)
+        File(r.post, "notes.txt").writeText("extra")
+        File(r.post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin"],"slides":["slide-01.png","slide-02.png"],"format":"carousel"}""")
+        val b = r.backend()
+        val id = r.request(b)
+        assertEquals(listOf(listOf("slide-01.png", "slide-02.png"), listOf("carousel.pdf")), b.files.map { batch -> batch.map { it.name } })
+        assertTrue(b.files[1].single().bytes.contentEquals(pdf))
+        val text = b.texts.single()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(pdf).joinToString("") { "%02x".format(it) }.take(12)
+        assertTrue(text.contains("Format: carousel"), text)
+        assertTrue(text.contains("Files approved (4"), text)
+        assertTrue(text.contains("- carousel.pdf, ${pdf.size} B, $digest: sent as a document"), text)
+        assertTrue(text.contains("- notes.txt, 5 B,") && text.contains("- slide-01.png, 3 B,"), text)
+        assertTrue(text.contains("approve $id"), text)
+    }
+
+    @Test
+    fun oversizedPdfIsListedNotSent() = runBlocking<Unit> {
+        val r = Rig()
+        val big = ByteArray((MAX_OUT_BYTES + 1).toInt())
+        File(r.post, "deck.pdf").writeBytes(big)
+        val b = r.backend()
+        r.request(b)
+        assertTrue(b.files.flatten().none { it.name == "deck.pdf" })
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(big).joinToString("") { "%02x".format(it) }.take(12)
+        val text = b.texts.single()
+        assertTrue(text.contains("- deck.pdf, ${formatSize(big.size.toLong())}, $digest: NOT sent: over ${formatSize(MAX_OUT_BYTES)}"), text)
+    }
+
+    @Test
     fun operatorApproves() = runBlocking<Unit> {
         val r = Rig(jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""))
         val id = r.request()

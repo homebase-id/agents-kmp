@@ -450,7 +450,7 @@ Nobody else should be called. Do this once after deploying, with the owner at th
   the agent may touch, `claude` login, git identity), and nothing else.
 - Clone those repos under that user and set `operatorCwd=` to the directory.
 - Keep `operators=` and the members of every `operatorRooms` group to people you would give a shell to; keep `operatorTimeout` tight.
-- `chat-agent --version` after each update; profile dirs are 700, files 600.
+- `chat-agent --version` after each update; profile dirs are 700, files 600 (700 if the owner can execute them, so a `publishCommand` script there keeps working; group/other bits are always removed, on start and every poll).
 
 ## launchd
 
@@ -717,8 +717,10 @@ one here); neither runs the brain or uses job budget. The startup log shows the 
 Nothing is published until an operator approves that exact post in chat. The operator brain prepares a post in
 `<operatorCwd>/posts/<dir>/` (`post.json` plus `slide-NN.png`) and calls `request_approval(dir)` (operator tier only). The dir
 must resolve, symlinks followed, inside `<operatorCwd>/posts/` and hold `post.json`; symlinks inside it are refused. The
-chat-agent itself, not the brain, then sends the slides (4 per message) and a text with the channels, title, caption, the
-approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces
+chat-agent itself, not the brain, then sends the slides (4 per message), each `.pdf` in the dir as a document attachment
+(one per message; a PDF over 10 MB is not sent) and a text with the channels, title, format, link, first comment, caption,
+a list of every file the approval covers (name, size, sha256 prefix, and whether it was sent; an unsent one must be checked
+on the machine), the approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces
 an older pending one. `@<nick> approvals` lists this conversation's requests. One message can decide several:
 `@<nick> approve <id> <id>` (commas work too) or `@<nick> approve all` (every pending request in this conversation); each id
 gets its own result line. `reject` takes the same forms. In a DM (the bot and one other member; not note-to-self) the tag can be dropped or written as the bare nickname (`approve <id>`, `reject all`, `steve approve all`, `Steve, revoke`), but only when every id is an existing request in that DM, or `all` alone with something pending; anything else goes to the brain as normal chat.
@@ -738,9 +740,11 @@ in a DM only as exactly `revoke` or `revoke <granted channel>`); `approvals` lis
 `approvals-grants.json` next to the approvals file and only come from this operator command, never from a brain tool.
 
 The approval is bound to a SHA-256 over every file in the dir (sorted by path) except `post.json`, plus the canonical JSON of
-`post.json`'s `text`, `channels`, `title`, `alt` and `slides`. Other `post.json` fields (`approved_by`, `buffer`, ...) do not
-count, so the brain may record results there. If the hash changed since the request, approve refuses and a new request is
-needed.
+`post.json`'s `text`, `channels`, `title`, `alt`, `slides`, `format`, `link` and `first_comment`. Other `post.json` fields
+(`approved_by`, `buffer`, ...) do not count, so the brain may record results there. If the hash changed since the request,
+approve refuses and a new request is needed. A field that is absent adds nothing to the hash, so requests made before
+`format`, `link` and `first_comment` were hashed still match when the post has none of them; one that has any of them
+fails the check (closed) and needs a new request.
 
 `publish_post(id)` (operator tier) needs an approved, unpublished request from this conversation whose hash still matches. It
 copies the files into a private temp dir, re-checks the hash on that copy and runs `publishCommand` once as the chat-agent's

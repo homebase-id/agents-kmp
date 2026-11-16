@@ -195,12 +195,19 @@ class LockdownTest {
             val sub = File(dir, "logs").apply { mkdirs() }
             val g = File(sub, "agent.log").apply { writeText("y") }
             Files.setPosixFilePermissions(f.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+            val script = File(dir, "publish.sh").apply { writeText("#!/bin/sh\n") }
+            Files.setPosixFilePermissions(script.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            val groupExecOnly = File(dir, "other.sh").apply { writeText("x") }
+            Files.setPosixFilePermissions(groupExecOnly.toPath(), PosixFilePermissions.fromString("rw-r-xr-x"))
+            Profile.harden(dir)
             Profile.harden(dir)
             fun perms(x: File) = PosixFilePermissions.toString(Files.getPosixFilePermissions(x.toPath()))
             assertEquals("rwx------", perms(dir))
             assertEquals("rwx------", perms(sub))
             assertEquals("rw-------", perms(f))
             assertEquals("rw-------", perms(g))
+            assertEquals("rwx------", perms(script))
+            assertEquals("rw-------", perms(groupExecOnly))
             assertEquals("rwx------", perms(root))
         } finally {
             root.deleteRecursively()

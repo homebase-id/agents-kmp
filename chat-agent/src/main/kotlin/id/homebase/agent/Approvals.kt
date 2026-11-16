@@ -32,7 +32,11 @@ private const val MAX_APPROVALS = 500
 private const val KEPT_OUTPUT_CODEPOINTS = 4000
 private val APPROVAL_ID = Regex("[0-9a-f]{6}")
 private val SLIDE_FILE = Regex("slide-\\d+\\.(png|jpe?g)", RegexOption.IGNORE_CASE)
-private val HASHED_FIELDS = setOf("text", "channels", "title", "alt", "slides")
+private val PDF_FILE = Regex(".+\\.pdf", RegexOption.IGNORE_CASE)
+private const val MAX_LISTED_FILES = 40
+// post.json fields that change what gets published. Adding a name never changes the hash of a post that lacks the field,
+// so older requests keep matching; one that has it re-hashes differently and needs a new request (approve refuses, fail closed).
+private val HASHED_FIELDS = setOf("text", "channels", "title", "alt", "slides", "format", "link", "first_comment")
 val APPROVAL_TOOL_NAMES = setOf("request_approval", "publish_post")
 
 // a standing "always allow" for one channel in one conversation; only the operator command path creates one
@@ -110,6 +114,8 @@ fun postHash(files: List<Pair<String, ByteArray>>): String {
     field(POST_FILE, canonicalJson(JsonObject(parsePost(post.second).filterKeys { it in HASHED_FIELDS })).toByteArray())
     return md.digest().joinToString("") { "%02x".format(it) }
 }
+
+private fun sha256Hex(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 fun postHash(dir: File): String = postHash(readPostFiles(dir))
 
@@ -255,6 +261,8 @@ class ApprovalGate(
         val hash = postHash(files)
         val post = parsePost(files.first { it.first == POST_FILE }.second)
         val slides = files.filter { SLIDE_FILE.matches(it.first) }.map { OutFile(File(it.first).name, it.second) }
+        // every hashed file is either sent for review or listed with its size and digest: nothing approved goes unseen
+        val pdfs = files.filter { PDF_FILE.matches(it.first) && it.second.isNotEmpty() && it.second.size <= MAX_OUT_BYTES }
         val (a, superseded) = store.request(scope.conversation, real.path, hash, scope.requester)
         superseded.forEach { log("approval ${it.id} superseded by ${a.id} dir=${it.dir}") }
         log("approval ${a.id} requested by ${scope.requester} in ${scope.conversation} dir=${a.dir} hash=$hash")
@@ -271,7 +279,10 @@ class ApprovalGate(
                 val first = i * MAX_OUT_FILES + 1
                 backend.sendFiles(scope.conversation, chunk, tagged(backend.sendPrefix, "${a.id}: slides $first-${first + chunk.size - 1} of ${slides.size}"))
             }
-            backend.send(scope.conversation, tagged(backend.sendPrefix, approvalText(a, post, slides.size)))
+            pdfs.forEachIndexed { i, (name, bytes) ->
+                backend.sendFiles(scope.conversation, listOf(OutFile(File(name).name, bytes)), tagged(backend.sendPrefix, "${a.id}: document ${i + 1} of ${pdfs.size}: $name"))
+            }
+            backend.send(scope.conversation, tagged(backend.sendPrefix, approvalText(a, post, files, slides.size, pdfs.map { it.first }.toSet())))
         } catch (e: Exception) {
             store.remove(a.id)
             log("approval ${a.id} dropped: the request could not be sent (${e.message})")
@@ -280,7 +291,7 @@ class ApprovalGate(
         return ToolReply("approval ${a.id} requested. An operator must send '@$nickname approve ${a.id}' in this chat (several ids in one message and 'approve all' also work; 'approve all always' also gives a standing approval for the post's channels, so later posts there publish without asking; in a DM the @$nickname tag is optional). Only the operator's own command approves: you cannot, so when asked to stop asking, point them to 'approve all always'; once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
     }
 
-    private fun approvalText(a: Approval, post: JsonObject, slides: Int): String {
+    private fun approvalText(a: Approval, post: JsonObject, files: List<Pair<String, ByteArray>>, slides: Int, sentPdfs: Set<String>): String {
         fun text(k: String): String? = when (val v = post[k]) {
             is JsonArray -> v.joinToString(", ") { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() }
             is JsonPrimitive -> v.contentOrNull
@@ -290,7 +301,22 @@ class ApprovalGate(
             appendLine("Approval needed: ${a.id} (${name(a)}, requested by ${a.requestedBy})")
             appendLine("Channels: ${text("channels") ?: DEFAULT_CHANNEL}")
             text("title")?.let { appendLine("Title: $it") }
+            text("format")?.let { appendLine("Format: $it") }
+            text("link")?.let { appendLine("Link: $it") }
+            text("first_comment")?.let { appendLine("First comment: $it") }
             appendLine("Slides: $slides")
+            val hashed = files.filter { it.first != POST_FILE }
+            appendLine("Files approved (${hashed.size}, sha256 prefix):")
+            hashed.take(MAX_LISTED_FILES).forEach { (name, bytes) ->
+                val how = when {
+                    SLIDE_FILE.matches(name) -> "sent as a slide"
+                    name in sentPdfs -> "sent as a document"
+                    PDF_FILE.matches(name) -> if (bytes.isEmpty()) "NOT sent: empty" else "NOT sent: over ${formatSize(MAX_OUT_BYTES)}, check it on the machine"
+                    else -> "not sent"
+                }
+                appendLine("- $name, ${formatSize(bytes.size.toLong())}, ${sha256Hex(bytes).take(12)}: $how")
+            }
+            if (hashed.size > MAX_LISTED_FILES) appendLine("- ... and ${hashed.size - MAX_LISTED_FILES} more")
             appendLine("Text:")
             appendLine(text("text") ?: "(none)")
             appendLine()
@@ -405,7 +431,7 @@ private suspend fun withApprovals(b: AgentBackend, block: suspend (ApprovalScope
 fun approvalTools(): List<ToolDef> = listOf(
     ToolDef(
         "request_approval",
-        "Ask the operators in this chat to approve a prepared post before it is published. dir is the post folder under $POSTS_DIR/ (post.json plus slide-NN.png). The chat-agent itself sends the slides, text and an approval id; nothing can be published until an operator approves that id. Any change to the folder afterwards needs a new request.",
+        "Ask the operators in this chat to approve a prepared post before it is published. dir is the post folder under $POSTS_DIR/ (post.json plus slide-NN.png, optionally PDFs). The chat-agent itself sends the slides, PDFs, a list of every file, the text and an approval id; nothing can be published until an operator approves that id. Any change to the folder afterwards needs a new request.",
         buildJsonObject { put("dir", buildJsonObject { put("type", "string"); put("description", "Post folder, e.g. $POSTS_DIR/2026-11-05-launch") }) },
         listOf("dir"), stdio = false, write = true,
     ) { b, a -> withApprovals(b) { scope -> scope.gate.request(b, scope, stringArg(a, "dir") ?: "") } },

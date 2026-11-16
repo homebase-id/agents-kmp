@@ -41,9 +41,12 @@ data class Grant(val conversation: String, val channel: String, val grantedBy: S
 // case-insensitive, and x and twitter are one channel
 fun normalizeChannel(channel: String): String = channel.trim().lowercase().let { if (it == "twitter") "x" else it }
 
+// a post that names no channels goes to the agent's own default destination: its grants use this key
+const val DEFAULT_CHANNEL = "default"
+
 fun postChannels(post: JsonObject): List<String> =
     ((post["channels"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: listOfNotNull((post["channels"] as? JsonPrimitive)?.contentOrNull))
-        .map(::normalizeChannel).filter { it.isNotEmpty() }.distinct()
+        .map(::normalizeChannel).filter { it.isNotEmpty() }.distinct().ifEmpty { listOf(DEFAULT_CHANNEL) }
 
 enum class ApprovalStatus { PENDING, APPROVED, REJECTED, PUBLISHED }
 
@@ -285,7 +288,7 @@ class ApprovalGate(
         }?.takeIf { it.isNotBlank() }
         return buildString {
             appendLine("Approval needed: ${a.id} (${name(a)}, requested by ${a.requestedBy})")
-            text("channels")?.let { appendLine("Channels: $it") }
+            appendLine("Channels: ${text("channels") ?: DEFAULT_CHANNEL}")
             text("title")?.let { appendLine("Title: $it") }
             appendLine("Slides: $slides")
             appendLine("Text:")
@@ -311,8 +314,8 @@ class ApprovalGate(
     // only for an id approve() just approved: its post.json still matches the approved hash
     fun grantFor(conversation: Uuid, id: String, by: OdinId): String {
         val a = store.find(conversation, id) ?: return ""
-        val channels = runCatching { postChannels(parsePost(File(a.dir, POST_FILE).readBytes())) }.getOrDefault(emptyList())
-        if (channels.isEmpty()) return "; no channels in ${name(a)}, no standing approval recorded"
+        val channels = runCatching { postChannels(parsePost(File(a.dir, POST_FILE).readBytes())) }.getOrNull()
+            ?: return "; could not read ${name(a)}, no standing approval recorded"
         store.grant(conversation, channels, by.toString())
         log("approval grant by $by in $conversation channels=${channels.joinToString(",")} from ${a.id}")
         return "; standing approval for ${channels.joinToString(", ")} in this conversation (revoke to stop)"

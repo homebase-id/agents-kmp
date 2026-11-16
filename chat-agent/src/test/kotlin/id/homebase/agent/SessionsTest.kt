@@ -115,7 +115,7 @@ class SessionsTest {
 
     private fun usage(id: String, notes: String? = null, ctx: Long = 500) = SessionUsage(id, 1, 2, 3, 4, ctx, 0.01, true, notes)
 
-    private fun rig(file: File? = null, on: Boolean = true, brainFn: suspend (String, Int) -> BrainOutcome): TestHarness {
+    private fun rig(file: File? = null, on: Boolean = true, schedules: ScheduleStore? = null, brainFn: suspend (String, Int) -> BrainOutcome): TestHarness {
         val allow = Allowlist(setOf(room, room2), null, Kind.BOT)
         allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op, rando)), ConversationInfo(room2, "r2", listOf(self, op))))
         val config = AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x {session}")
@@ -124,6 +124,7 @@ class SessionsTest {
             config, identity = self.toString(),
             jobs = JobRunner(scope, JobLedger(null, 50), prefix = ""),
             sessions = if (on) SessionStore(file, now = { clock }) else null,
+            schedules = schedules,
             brainFn = { p, t, _ -> if (t == Tier.OPERATOR) brainFn(p, calls++) else BrainOutcome.Output("pong") },
         )
     }
@@ -136,6 +137,25 @@ class SessionsTest {
             error("timed out; replies=$replies")
         }
         delay(50)
+    }
+
+    @Test
+    fun scheduledJobNeverResumesOrReplacesTheChatSession() = runBlocking<Unit> {
+        val schedules = ScheduleStore(null, java.time.ZoneId.of("UTC")) { clock }
+        val h = rig(schedules = schedules) { _, call -> BrainOutcome.Output("r$call", session = usage("sid-$call", notes = "n$call")) }
+        h.say(room, op, "@quagmire one", 1)
+        schedules.create(room, op.toString(), "every 30m", "report")
+        clock += 31 * min
+        h.processor.fireDue()
+        withTimeout(5_000) { while (h.sends.size < 2) delay(20) }
+        delay(50)
+        assertEquals("--output-format json", h.flags[1])
+        assertTrue(h.prompts[1].contains("n0"), "scheduled run is seeded with the notes")
+        assertTrue(h.logs.any { it.contains("session=fresh reason=scheduled") })
+        clock += 2 * min
+        h.say(room, op, "@quagmire two", 3)
+        // the scheduled run left the chat record alone: the chat job resumes sid-0 (1h cache), not the scheduled run's sid-1
+        assertEquals("--output-format json --resume sid-0", h.flags[2])
     }
 
     @Test

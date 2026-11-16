@@ -329,6 +329,41 @@ class ApprovalsTest {
     }
 
     @Test
+    fun bareNicknameLedDecisionWorksInDm() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.requestIn(room2)
+        assertEquals("approval approve", r.say(op, "Quagmire, approve all always", conv = room2))
+        assertEquals(ApprovalStatus.APPROVED, r.status(id, room2))
+        assertEquals("approval revoke", r.say(op, "quagmire revoke", conv = room2))
+        // still needs something real: no pending request, so it is just chat
+        assertFalse(r.say(op, "quagmire approve all", conv = room2).startsWith("approval"))
+        assertEquals(OperatorCommand.Approve(listOf("all")), parseUntaggedDecision("steve: approve all", "steve"))
+        assertEquals(OperatorCommand.Revoke(null), parseUntaggedDecision("@Steve revoke", "steve"))
+        assertEquals(null, parseUntaggedDecision("steve approve all", "quagmire"))
+    }
+
+    @Test
+    fun postWithoutChannelsUsesTheDefaultChannelForGrants() = runBlocking<Unit> {
+        val r = Rig()
+        File(r.post, POST_FILE).writeText("""{"text":"Hello world","pillar":"p","slides":["slide-01.png","slide-02.png"]}""")
+        val b = r.backend()
+        val first = r.request(b)
+        assertTrue(b.texts.single().contains("Channels: default"), b.texts.single())
+        assertEquals("approval approve", r.say(op, "@quagmire approve $first always"))
+        assertTrue(r.harness.replies.last().contains("standing approval for default"), r.harness.replies.last())
+        assertEquals(listOf(DEFAULT_CHANNEL), r.store.grants(room).map { it.channel })
+        val b2 = r.backend()
+        val second = r.request(b2)
+        assertEquals(ApprovalStatus.APPROVED, r.status(second))
+        assertTrue(b2.texts.isEmpty())
+        r.say(op, "@quagmire approvals")
+        assertTrue(r.harness.replies.last().contains("standing approval: default"), r.harness.replies.last())
+        // a post naming channels is not covered by the default grant
+        r.channels("linkedin")
+        assertEquals(ApprovalStatus.PENDING, r.status(r.request()))
+    }
+
+    @Test
     fun parsesAlwaysAndRevoke() {
         assertEquals(OperatorCommand.Approve(listOf("abc123", "def456"), true), parseOperatorCommand("@quagmire approve abc123,def456 ALWAYS", "quagmire"))
         assertEquals(OperatorCommand.Approve(listOf("all"), true), parseUntaggedDecision("approve all always"))

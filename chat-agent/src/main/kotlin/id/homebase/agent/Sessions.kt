@@ -118,9 +118,14 @@ class SessionStore(
     }
 
     @Synchronized
-    fun plan(conversation: Uuid, resumeFailed: Boolean = false): Plan {
+    // fresh = start a new session for this reason instead of deciding (resume-failed, scheduled)
+    fun plan(conversation: Uuid, resumeFailed: Boolean = false, fresh: String? = null): Plan {
         val record = records[conversation.toString()]
-        val decision = if (resumeFailed) SessionDecision(null, "resume-failed") else decideSession(record, now(), warmMs, maxTokens, maxTurns)
+        val decision = when {
+            fresh != null -> SessionDecision(null, fresh)
+            resumeFailed -> SessionDecision(null, "resume-failed")
+            else -> decideSession(record, now(), warmMs, maxTokens, maxTurns)
+        }
         return Plan(decision, record?.notes.takeIf { decision.resumeId == null })
     }
 
@@ -139,17 +144,18 @@ class SessionStore(
     }
 
     @Synchronized
-    fun record(conversation: Uuid, plan: Plan, outcome: BrainOutcome): String? {
+    // persist = false only logs the usage line and leaves the conversation's record alone
+    fun record(conversation: Uuid, plan: Plan, outcome: BrainOutcome, persist: Boolean = true): String? {
         val out = outcome as? BrainOutcome.Output ?: return null
         val old = records[conversation.toString()]
         val usage = out.session
         val resumed = plan.decision.resumeId != null
-        records[conversation.toString()] = if (usage?.sessionId == null) {
+        if (persist) records[conversation.toString()] = if (usage?.sessionId == null) {
             SessionRecord(notes = usage?.notes ?: old?.notes)
         } else {
             SessionRecord(usage.sessionId, now(), usage.context, (if (resumed) old?.turns ?: 0 else 0) + 1, usage.longTtl ?: (resumed && old?.longTtl == true), false, usage?.notes ?: old?.notes)
         }
-        save()
+        if (persist) save()
         val head = "session=${if (resumed) "resumed" else "fresh"} reason=${plan.decision.reason}"
         return if (usage == null) "$head unparsable-output" else "$head in=${usage.input} cacheRead=${usage.cacheRead} cacheWrite=${usage.cacheWrite} out=${usage.output} ctx=${usage.context} cost=${usage.cost ?: "?"}"
     }

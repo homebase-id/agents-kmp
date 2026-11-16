@@ -22,6 +22,7 @@ class TestHarness(
     approvals: ApprovalGate? = null,
     var now: Long = 1_000_000L,
     voice: VoiceOut? = null,
+    scheduleBrainFn: (suspend (String) -> BrainOutcome)? = null,
 ) {
     val sends = CopyOnWriteArrayList<Triple<Uuid, String, List<OutFile>>>()
     val voices = CopyOnWriteArrayList<Triple<Uuid, OutVoice, String>>()
@@ -62,6 +63,7 @@ class TestHarness(
         clock = { now },
         voice = voice,
         sendVoice = { conversation, spoken, caption -> voices += Triple(conversation, spoken, caption) },
+        scheduleBrain = scheduleBrainFn?.let { fn -> { prompt, _, _, sessionFlags -> flags += sessionFlags; prompts += prompt; fn(prompt) } },
     )
 
     suspend fun handle(msg: ChatMsg): String = processor.handleAll(listOf(msg))[msg.id] ?: "seen"

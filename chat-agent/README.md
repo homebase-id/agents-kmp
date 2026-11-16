@@ -143,6 +143,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | ttsTimeout | e.g. `240s`; the command is killed after this | 240s |
 | ttsMaxChars | the spoken text is cut to this many characters (1 to 600; about 1 s of synthesis per character plus a 47 s cold start must fit in `ttsTimeout`, else a warning) | 150 |
 | callTts | command for live call speech, same contract as `tts=` (`<cmd> "<text file>" "<out file>"`, m4a out; `speak.sh` works). Default: the `tts=` command. A live conversation needs a fast engine here, see Choosing a fast callTts engine; 30 s limit per sentence | `tts` |
+| scheduleBrain | command for scheduled jobs, same contract as `operatorBrain`; use it to run them at a different `--effort` or model. Default: `operatorBrain` | `operatorBrain` |
 | callBrain | command for live call turns and the call notes, same contract as `operatorBrain` (`{mcp}`, `{session}`); use it to run a faster model on calls than for jobs. Default: `operatorBrain` | `operatorBrain` |
 | callFiller | text played once while a reply is being made (synthesized once at call start, kept in memory only) | `Hang on.` |
 | callMaxMinutes | a call is ended after this long (1 to 120) | 15 |
@@ -612,7 +613,7 @@ skip) and are not repeated by the final output: if the run already sent somethin
 
 With `operatorBrain` set, an operator-tier trigger does not run inline. It becomes a background job so
 `watch` keeps answering locked-tier messages meanwhile. Only if the job is still running or waiting after a minute does the agent post `🤖 On it, I'll get back to you shortly.`
-(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; scheduled jobs never post it; one job runs at a time, the rest wait in order. Messages that arrive while a job is still waiting to start (it is queued, or within `operatorSettleMs` of the last message) join it instead of becoming another job; the prompt is built when the job starts, so it sees all of them; a running job is never changed, messages sent during it make one follow-up job. When the job ends the
+(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; scheduled jobs never post it; chat jobs run one at a time and the rest wait in order; scheduled jobs have their own lane (also one at a time) beside it, so a long scheduled run never holds up chat. A scheduled job starts a fresh session (seeded with the notes) and never resumes or updates the conversation's session, since a chat job may be using it; `status` lists both lanes and a bare `cancel` takes the chat job first. Messages that arrive while a job is still waiting to start (it is queued, or within `operatorSettleMs` of the last message) join it instead of becoming another job; the prompt is built when the job starts, so it sees all of them; a running job is never changed, messages sent during it make one follow-up job. When the job ends the
 conversation gets the brain output (capped at 200 KB of text, tail cut with a marker) or
 `🤖 Sorry, I couldn't finish that: ...`. The job is killed with all its child processes after `operatorTimeout`.
 Operators (in a conversation that passes the allowlist) can send `@<nick> status` (running job, queue) and
@@ -689,7 +690,7 @@ chat-agent itself, not the brain, then sends the slides (4 per message) and a te
 approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces
 an older pending one. `@<nick> approvals` lists this conversation's requests. One message can decide several:
 `@<nick> approve <id> <id>` (commas work too) or `@<nick> approve all` (every pending request in this conversation); each id
-gets its own result line. `reject` takes the same forms. In a DM (the bot and one other member; not note-to-self) the tag can be dropped (`approve <id>`, `reject all`), but only when every id is an existing request in that DM, or `all` alone with something pending; anything else goes to the brain as normal chat.
+gets its own result line. `reject` takes the same forms. In a DM (the bot and one other member; not note-to-self) the tag can be dropped or written as the bare nickname (`approve <id>`, `reject all`, `steve approve all`, `Steve, revoke`), but only when every id is an existing request in that DM, or `all` alone with something pending; anything else goes to the brain as normal chat.
 
 Only an operator (the server-set sender, as for `cancel`) can approve or reject, and only in the conversation the request was
 made in. The bot identity never can, so neither can anything the brain sends through the tools; a non-operator gets
@@ -697,7 +698,7 @@ made in. The bot identity never can, so neither can anything the brain sends thr
 operator has to approve. These commands are handled in code and never reach the brain; when an approve newly approves at least one request (and jobs are enabled), the chat-agent then submits an operator job for the approving operator in that conversation, naming the approved ids and telling the brain to finish any prep, call `publish_post` for each, and reply once (job limits apply; reject never does).
 
 Standing approval ("always allow"): `approve <ids|all> always` (tagged, or untagged in a DM under the rules above) approves as
-usual and also records a grant for each channel in those posts' `post.json` `channels`, for that conversation, by that operator
+usual and also records a grant for each channel in those posts' `post.json` `channels` (a post with no channels uses the channel `default`, the agent's own default destination), for that conversation, by that operator
 (same operator and bot-identity rules). Later, when `request_approval` is called in that conversation and every channel of the
 post has a grant, the gate approves it at once (`decidedBy` `auto:<granter>`, logged), sends nothing to the chat and tells the
 brain to call `publish_post`; the hash check at publish still applies. Any ungranted channel means the normal request. Channels

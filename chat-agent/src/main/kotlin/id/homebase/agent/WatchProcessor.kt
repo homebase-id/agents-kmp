@@ -56,6 +56,8 @@ class WatchProcessor(
     private val sendVoice: (suspend (Uuid, OutVoice, String) -> Unit)? = null,
     private val notifier: OwnerNotifier? = null,
     private val triageLog: ((Uuid, List<ChatMsg>, String) -> Unit)? = null,
+    // scheduled jobs run on this brain when set (scheduleBrain=), else on the operator brain
+    private val scheduleBrain: (suspend (String, List<Attachment>, ToolLease?, String?) -> BrainOutcome)? = null,
 ) {
     private val self = OdinId(identity)
     private val trust = TrustPolicy(config, self)
@@ -215,7 +217,7 @@ class WatchProcessor(
     private fun untaggedDecision(msg: ChatMsg): OperatorCommand? {
         val gate = approvals ?: return null
         if (!allow.isDirect(msg.conversationId)) return null
-        val command = parseUntaggedDecision(msg.text) ?: return null
+        val command = parseUntaggedDecision(msg.text, config.nickname) ?: return null
         val ids = when (command) {
             is OperatorCommand.Approve -> command.ids
             is OperatorCommand.Reject -> command.ids
@@ -305,7 +307,7 @@ class WatchProcessor(
                 }
                 !allow.allowsConversation(conversation) || !allow.allowsSend(conversation) -> log("schedule ${s.id} skipped: conversation not allowed")
                 !trust.isOperatorSender(creator, members, isNoteToSelf(conversation), conversation) -> log("schedule ${s.id} skipped: ${s.creator} is not operator-eligible here")
-                runner.busy(conversation) -> log("schedule ${s.id} skipped: a job is still running in this conversation")
+                runner.busy(conversation, scheduled = true) -> log("schedule ${s.id} skipped: a scheduled job is still running in this conversation")
                 !runner.canRun(s.creator) -> log("schedule ${s.id} skipped: ${s.creator} is over the daily job limit")
                 else -> {
                     val trigger = ChatMsg(Uuid.random(), conversation, creator, "Scheduled task ${s.id} created by ${s.creator}: ${s.prompt}", System.currentTimeMillis(), sender = creator)
@@ -385,7 +387,7 @@ class WatchProcessor(
                 live = lease
                 try {
                     prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held)
-                    runOperator(conversation, prepared, lease).also {
+                    runOperator(conversation, prepared, lease, scheduled = schedule != null).also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
                         carded = it is BrainOutcome.Output && (lease?.cards ?: 0) > 0
                     }
@@ -398,10 +400,18 @@ class WatchProcessor(
         done("job")
     }
 
-    private suspend fun runOperator(conversation: Uuid, prepared: Prepared, lease: ToolLease?): BrainOutcome {
-        val store = sessions ?: return brain(prepared.prompt, Tier.OPERATOR, prepared.attachments, lease, null)
+    // a scheduled job runs beside the chat lane, so it never resumes or records the conversation's session (the chat job may be using it); it starts fresh with the notes
+    private suspend fun runOperator(conversation: Uuid, prepared: Prepared, lease: ToolLease?, scheduled: Boolean = false): BrainOutcome {
+        val run: suspend (String, String?) -> BrainOutcome = { prompt, flags ->
+            scheduleBrain?.takeIf { scheduled }?.invoke(prompt, prepared.attachments, lease, flags) ?: brain(prompt, Tier.OPERATOR, prepared.attachments, lease, flags)
+        }
+        val store = sessions ?: return run(prepared.prompt, null)
         val nonce = newNonce()
-        suspend fun attempt(plan: SessionStore.Plan) = brain(store.seeded(plan, prepared.prompt, nonce), Tier.OPERATOR, prepared.attachments, lease, plan.flags)
+        suspend fun attempt(plan: SessionStore.Plan) = run(store.seeded(plan, prepared.prompt, nonce), plan.flags)
+        if (scheduled) {
+            val plan = store.plan(conversation, fresh = "scheduled")
+            return attempt(plan).also { outcome -> store.record(conversation, plan, outcome, persist = false)?.let { log("$conversation $it") } }
+        }
         var plan = store.plan(conversation)
         var outcome = attempt(plan)
         if (plan.decision.resumeId != null && outcome is BrainOutcome.Failed && !outcome.reason.startsWith("timeout")) {

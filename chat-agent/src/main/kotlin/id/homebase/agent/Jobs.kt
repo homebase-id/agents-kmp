@@ -33,11 +33,13 @@ class JobRunner(
         var coroutine: kotlinx.coroutines.Job? = null
         var ackTimer: kotlinx.coroutines.Job? = null
         var acked = false
+        // two lanes: scheduled jobs run beside chat jobs, so a long scheduled run never holds up chat; each lane is serial
+        val scheduled get() = schedule != null
     }
 
     private val lock = Any()
     private val queue = ArrayDeque<Job>()
-    private var running: Job? = null
+    private val running = HashMap<Boolean, Job>()
     private var nextId = 1
 
     suspend fun submit(
@@ -55,7 +57,7 @@ class JobRunner(
             } else {
                 operators.forEach(ledger::record)
                 val job = Job(nextId++, conversation, operators, work, deliver, schedule, join.takeIf { schedule == null })
-                val ahead = queue.lastOrNull() ?: running
+                val ahead = queue.lastOrNull { it.scheduled == job.scheduled } ?: running[job.scheduled]
                 queue.addLast(job)
                 journal?.appendText("+\t${job.id}\t$conversation\n")
                 job to ahead?.id
@@ -90,11 +92,11 @@ class JobRunner(
             delay(ackDelayMs)
             val late = synchronized(lock) {
                 // one holding message per conversation: a job there that already said so covers this one too
-                val covered = (listOfNotNull(running) + queue).any { it !== job && it.conversation == job.conversation && it.acked }
+                val covered = (running.values + queue).any { it !== job && it.conversation == job.conversation && it.acked }
                 when {
                     covered -> null
-                    running === job -> ackText(null)
-                    job in queue -> ackText(running?.id ?: queue.first().id.takeIf { it != job.id })
+                    running[job.scheduled] === job -> ackText(null)
+                    job in queue -> ackText(running[job.scheduled]?.id ?: queue.first { it.scheduled == job.scheduled }.id.takeIf { it != job.id })
                     else -> null
                 }?.also { job.acked = true }
             }
@@ -132,7 +134,10 @@ class JobRunner(
 
     fun canRun(operator: String) = ledger.allows(operator)
 
-    fun busy(conversation: Uuid) = synchronized(lock) { running?.conversation == conversation || queue.any { it.conversation == conversation } }
+    // scheduled = only that lane's jobs count (null = any job)
+    fun busy(conversation: Uuid, scheduled: Boolean? = null) = synchronized(lock) {
+        (running.values + queue).any { it.conversation == conversation && (scheduled == null || it.scheduled == scheduled) }
+    }
 
     suspend fun refuse(operator: String, announce: suspend (String) -> Unit) {
         if (ledger.markNotified(operator)) announce(tagged(prefix, "I've hit today's job limit, try again tomorrow."))
@@ -162,14 +167,20 @@ class JobRunner(
 
     private fun journalDrop(job: Job) {
         val f = journal ?: return
-        if (running == null && queue.isEmpty()) f.delete() else f.appendText("-\t${job.id}\n")
+        if (running.isEmpty() && queue.isEmpty()) f.delete() else f.appendText("-\t${job.id}\n")
     }
 
     private fun startNext() {
-        if (running != null) return
-        val job = queue.firstOrNull()?.takeIf { it.ready } ?: return
-        queue.removeFirst()
-        running = job
+        for (lane in listOf(false, true)) {
+            if (lane in running) continue
+            val job = queue.firstOrNull { it.scheduled == lane }?.takeIf { it.ready } ?: continue
+            queue.remove(job)
+            running[lane] = job
+            launchJob(job)
+        }
+    }
+
+    private fun launchJob(job: Job) {
         job.startedAt = now()
         job.coroutine = scope.launch {
             var status = JobStatus.DONE
@@ -197,7 +208,7 @@ class JobRunner(
             report(job, status, line)
         }.also {
             it.invokeOnCompletion {
-                synchronized(lock) { job.ackTimer?.cancel(); if (running === job) running = null; journalDrop(job); startNext() }
+                synchronized(lock) { job.ackTimer?.cancel(); if (running[job.scheduled] === job) running.remove(job.scheduled); journalDrop(job); startNext() }
             }
         }
     }
@@ -218,17 +229,20 @@ class JobRunner(
 
     fun status(operator: String? = null): String = synchronized(lock) {
         val mine = operator?.let { "; your jobs today: ${ledger.used(it)}/${ledger.perDay}" }.orEmpty()
-        val r = running ?: return tagged(prefix, "No jobs right now$mine")
-        val minutes = (now() - r.startedAt) / 60_000
+        if (running.isEmpty() && queue.isEmpty()) return tagged(prefix, "No jobs right now$mine")
+        val working = running.values.sortedBy { it.id }.joinToString(" and ") { r ->
+            "job ${r.id}${if (r.scheduled) " (scheduled)" else ""} for ${(now() - r.startedAt) / 60_000}m"
+        }.ifEmpty { "nothing yet" }
         val waiting = if (queue.isEmpty()) "" else "; next up: ${queue.joinToString(", ") { it.id.toString() }}"
-        tagged(prefix, "Working on job ${r.id} for ${minutes}m$waiting$mine")
+        tagged(prefix, "Working on $working$waiting$mine")
     }
 
     fun cancel(id: Int?, mayCancel: (Uuid) -> Boolean = { true }): String = synchronized(lock) {
-        val target = id ?: running?.id ?: queue.firstOrNull()?.id ?: return tagged(prefix, "No jobs right now.")
-        val job = listOfNotNull(running).plus(queue).firstOrNull { it.id == target } ?: return tagged(prefix, "No job $target here.")
+        // a bare cancel takes the chat job first: the one the operator is most likely waiting on
+        val target = id ?: running[false]?.id ?: running[true]?.id ?: queue.firstOrNull()?.id ?: return tagged(prefix, "No jobs right now.")
+        val job = (running.values + queue).firstOrNull { it.id == target } ?: return tagged(prefix, "No job $target here.")
         if (!mayCancel(job.conversation)) return tagged(prefix, "Job $target was started in another conversation.")
-        if (running === job) {
+        if (running[job.scheduled] === job) {
             job.userCancelled = true
             job.coroutine?.cancel()
         } else {
@@ -269,12 +283,15 @@ class JobLedger(
         return entries
     }
 
+    @Synchronized
     fun used(operator: String) = live().count { it.operator == operator && !it.notice }
 
     fun allows(operator: String) = used(operator) < perDay
 
+    @Synchronized
     fun record(operator: String) = add(Entry(now(), operator, false))
 
+    @Synchronized
     fun markNotified(operator: String): Boolean {
         if (live().any { it.operator == operator && it.notice }) return false
         add(Entry(now(), operator, true))
@@ -329,9 +346,12 @@ private fun decision(verb: String, words: List<String>): OperatorCommand {
     return if (verb == "approve") OperatorCommand.Approve(ids, always) else OperatorCommand.Reject(ids)
 }
 
-// "approve <ids|all> [always]" / "reject <ids|all>" / "revoke [channel]" without the @nickname tag; the caller decides whether the ids make it a command
-fun parseUntaggedDecision(text: String): OperatorCommand? {
-    val parts = text.trim().split(WHITESPACE)
+// "approve <ids|all> [always]" / "reject <ids|all>" / "revoke [channel]" without the @nickname tag, or led by the bare nickname
+// ("steve approve all", "Steve, revoke"); the caller decides whether the ids make it a command
+fun parseUntaggedDecision(text: String, nickname: String? = null): OperatorCommand? {
+    val words = text.trim().split(WHITESPACE)
+    val lead = words[0].removePrefix("@").trimEnd(',', ':')
+    val parts = if (nickname != null && words.size > 1 && lead.equals(nickname, ignoreCase = true)) words.drop(1) else words
     val verb = parts[0].lowercase()
     return when {
         verb == "revoke" && parts.size <= 2 -> OperatorCommand.Revoke(parts.getOrNull(1))

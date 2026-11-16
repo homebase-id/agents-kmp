@@ -160,6 +160,11 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         triageLog = { conversation, msgs, decision -> appendTriage(File(dir, "triage.jsonl"), conversation, msgs, decision) },
         sendVoice = { conversation, spoken, caption -> timings.time("send") { sendVoiceNote(conversation, spoken, caption) } },
         sessions = sessionStore,
+        scheduleBrain = config.scheduleBrain?.let { cmd ->
+            { prompt, attachments, lease, session ->
+                timings.time("brain") { runBrain(Brain(cmd), prompt, config.operatorTimeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session) }
+            }
+        },
         brain = { prompt, tier, attachments, lease, session ->
             timings.time("brain") {
                 if (tier == Tier.OPERATOR) runBrain(Brain(config.operatorBrain!!), prompt, config.operatorTimeoutMs, tier = tier, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)

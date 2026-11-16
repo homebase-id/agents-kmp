@@ -268,17 +268,62 @@ class SchedulesTest {
     }
 
     @Test
-    fun runningJobSkipsFire() = runBlocking<Unit> {
+    fun aRunningChatJobDoesNotHoldUpAScheduledRun() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
-        val r = rig { gate.await(); BrainOutcome.Output("slow") }
+        val r = rig { p -> if ("Scheduled task" in p) BrainOutcome.Output("scheduled done") else { gate.await(); BrainOutcome.Output("chat done") } }
         r.say(room, op, "@quagmire long task")
-        until("started") { r.started.isNotEmpty() }
+        until("chat started") { r.started.isNotEmpty() }
+        r.store.create(room, op.toString(), "every 30m", "x")
+        r.advance(31 * 60_000L)
+        r.harness.processor.fireDue()
+        until("scheduled ran beside the chat job") { "scheduled done" in r.harness.replies }
+        assertFalse("chat done" in r.harness.replies)
+        gate.complete(Unit)
+        until("chat reply") { "chat done" in r.harness.replies }
+    }
+
+    @Test
+    fun aRunningScheduledJobSkipsTheNextFireButNotChat() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val r = rig { p -> if ("Scheduled task" in p) { gate.await(); BrainOutcome.Output("slow") } else BrainOutcome.Output("chat done") }
         val s = r.store.create(room, op.toString(), "every 30m", "x")
+        r.advance(31 * 60_000L)
+        r.harness.processor.fireDue()
+        until("scheduled started") { r.started.isNotEmpty() }
         r.advance(31 * 60_000L)
         r.harness.processor.fireDue()
         assertEquals(1, r.started.size)
         assertTrue(r.harness.logs.any { it.contains("schedule ${s.id} skipped") && it.contains("still running") })
+        r.say(room, op, "@quagmire quick one")
+        until("chat answered while the scheduled run is still going") { "chat done" in r.harness.replies }
         gate.complete(Unit)
+    }
+
+    @Test
+    fun scheduledJobsUseTheScheduleBrainWhenSet() = runBlocking<Unit> {
+        val allow = Allowlist(setOf(room), null, Kind.BOT)
+        allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op))))
+        var clock = 1_790_000_000_000L
+        val store = ScheduleStore(null, oslo) { clock }
+        val h = TestHarness(
+            AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x"), identity = self.toString(),
+            jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""), schedules = store,
+            brainFn = { _, t, _ -> BrainOutcome.Output(if (t == Tier.OPERATOR) "operator brain" else "pong") },
+            scheduleBrainFn = { BrainOutcome.Output("schedule brain") },
+        )
+        store.create(room, op.toString(), "every 30m", "x")
+        clock += 31 * 60_000L
+        h.processor.fireDue()
+        until("scheduled reply") { "schedule brain" in h.replies }
+        h.handle(ChatMsg(Uuid.random(), room, op, "@quagmire hi", clock, sender = op))
+        until("chat reply") { "operator brain" in h.replies }
+    }
+
+    @Test
+    fun configParsesScheduleBrain() {
+        val cfg = parseConfig("operatorBrain=claude --effort medium\nscheduleBrain=claude --effort high", op)
+        assertEquals("claude --effort high", cfg.scheduleBrain)
+        assertEquals(null, parseConfig("operatorBrain=x", op).scheduleBrain)
     }
 
     @Test

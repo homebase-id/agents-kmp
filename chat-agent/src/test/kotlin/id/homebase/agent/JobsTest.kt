@@ -318,6 +318,31 @@ class JobsTest {
     }
 
     @Test
+    fun scheduledAndChatJobsRunSideBySideEachLaneSerial() = runBlocking<Unit> {
+        val sGate = CompletableDeferred<Unit>()
+        val cGate = CompletableDeferred<Unit>()
+        val ran = CopyOnWriteArrayList<String>()
+        val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 10), prefix = "")
+        runner.submit(dm, setOf("op"), {}, {}, schedule = "s1") { ran += "s1"; sGate.await(); BrainOutcome.Output("s1") }
+        runner.submit(dm, setOf("op"), {}, {}, schedule = "s2") { ran += "s2"; BrainOutcome.Output("s2") }
+        runner.submit(dm, setOf("op"), {}, {}) { ran += "c1"; cGate.await(); BrainOutcome.Output("c1") }
+        runner.submit(dm2, setOf("op"), {}, {}) { ran += "c2"; BrainOutcome.Output("c2") }
+        until("both lanes started") { "s1" in ran && "c1" in ran }
+        delay(200)
+        assertEquals(setOf("s1", "c1"), ran.toSet())
+        assertTrue(runner.busy(dm, scheduled = true) && runner.busy(dm, scheduled = false) && runner.busy(dm2, scheduled = false))
+        assertFalse(runner.busy(dm2, scheduled = true))
+        assertEquals("Working on job 1 (scheduled) for 0m and job 3 for 0m; next up: 2, 4", runner.status())
+        // a bare cancel takes the chat job, the scheduled one keeps going
+        assertEquals("Cancelled job 3.", runner.cancel(null))
+        until("next chat job") { "c2" in ran }
+        assertFalse("s2" in ran)
+        sGate.complete(Unit)
+        until("next scheduled job") { "s2" in ran }
+        until("idle") { runner.status() == "No jobs right now" }
+    }
+
+    @Test
     fun scheduledJobsNeverMergeOrSettle() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         val done = CopyOnWriteArrayList<String>()

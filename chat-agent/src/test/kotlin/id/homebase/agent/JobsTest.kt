@@ -371,4 +371,142 @@ class JobsTest {
         gate.complete(Unit)
         until("scheduled ran without a settle wait") { "scheduled" in done }
     }
+
+    // one "process": a runner on its own scope over the shared journal, and a processor whose history holds the trigger
+    private inner class Life(journal: File, val history: List<ChatMsg>, work: suspend (String) -> BrainOutcome) {
+        val scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+        val runner = JobRunner(scope, JobLedger(null, 10), prefix = "", journal = journal)
+        val prompts = CopyOnWriteArrayList<String>()
+        val harness: TestHarness
+
+        init {
+            val allow = Allowlist(setOf(dm), null, Kind.BOT)
+            allow.learn(listOf(ConversationInfo(dm, "dm", listOf(self, op))))
+            harness = TestHarness(
+                AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x"), identity = self.toString(), jobs = runner, history = history,
+                brainFn = { p, _, _ -> prompts += p; work(p) },
+            )
+        }
+
+        // what the shutdown hook does: stop the runner, cancel the scope, wait for it
+        suspend fun shutdown() {
+            runner.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.let { it.cancel(); it.join() }
+        }
+
+        val apologies = CopyOnWriteArrayList<Pair<Uuid, String>>()
+        suspend fun recover() = runner.recoverDropped(resume = { harness.processor.resumeDropped(it) }) { c, t -> apologies += c to t }
+    }
+
+    private fun tempJournal() = File.createTempFile("jobs-pending", ".txt").also { it.delete() }
+
+    @Test
+    fun aRunningJobSurvivesAGracefulStopInTheJournal() = runBlocking<Unit> {
+        val journal = tempJournal()
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@agent draft the post", 1L, sender = op)
+        val first = Life(journal, listOf(trigger)) { CompletableDeferred<Unit>().await(); BrainOutcome.Output("never") }
+        first.harness.handleAll(listOf(trigger))
+        until("job started") { first.prompts.size == 1 }
+        first.shutdown()
+        assertTrue(journal.exists(), "the shutdown deleted the journal")
+        val seen = CopyOnWriteArrayList<DroppedJob>()
+        JobRunner(scope, JobLedger(null, 10), prefix = "", journal = journal).recoverDropped(resume = { seen += it; true }) { _, _ -> error("no apology") }
+        val d = seen.single()
+        assertEquals(dm, d.conversation)
+        assertEquals(setOf(op.toString()), d.operators)
+        assertEquals(listOf(trigger.id), d.triggers)
+        assertEquals(0, d.attempt)
+        assertFalse(journal.exists())
+    }
+
+    @Test
+    fun aBrainKilledByTheShutdownSendsNoSorryAndStaysJournaled() = runBlocking<Unit> {
+        val journal = tempJournal()
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@agent draft", 1L, sender = op)
+        val release = CompletableDeferred<Unit>()
+        val first = Life(journal, listOf(trigger)) { release.await(); BrainOutcome.Failed("exit 143") }
+        first.harness.handleAll(listOf(trigger))
+        until("job started") { first.prompts.size == 1 }
+        first.runner.stop()
+        release.complete(Unit)
+        until("job ended") { first.runner.status() == "No jobs right now" }
+        delay(100)
+        assertTrue(first.harness.replies.none { "Sorry" in it }, first.harness.replies.toString())
+        assertTrue(journal.readText().startsWith("+\t1\t$dm\tchat\t0\t"))
+        assertFalse("-\t1" in journal.readText())
+    }
+
+    @Test
+    fun aDroppedChatJobIsReQueuedOnceThenApologisedFor() = runBlocking<Unit> {
+        val journal = tempJournal()
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@agent draft the post", 1L, sender = op)
+        val hang: suspend (String) -> BrainOutcome = { CompletableDeferred<Unit>().await(); BrainOutcome.Output("never") }
+        val first = Life(journal, listOf(trigger), hang)
+        first.harness.handleAll(listOf(trigger))
+        until("first run") { first.prompts.size == 1 }
+        assertFalse(RESTARTED_PROMPT_LINE in first.prompts.single())
+        first.shutdown()
+
+        // restart 1: re-queued with a notice, the prompt says it is a re-run; dropped again mid-run
+        val second = Life(journal, listOf(trigger), hang)
+        second.recover()
+        assertTrue(second.apologies.isEmpty())
+        assertEquals("I restarted mid-task; picking it back up.", second.harness.replies.first())
+        until("re-run") { second.prompts.size == 1 }
+        assertTrue(RESTARTED_PROMPT_LINE in second.prompts.single() && "draft the post" in second.prompts.single())
+        second.shutdown()
+
+        // restart 2: dropped twice, so the apology instead of another run
+        val third = Life(journal, listOf(trigger)) { BrainOutcome.Output("done") }
+        third.recover()
+        assertEquals(listOf(dm), third.apologies.map { it.first })
+        assertTrue(third.apologies.single().second.startsWith("I restarted and lost your request"))
+        delay(200)
+        assertTrue(third.prompts.isEmpty() && third.harness.replies.isEmpty())
+        assertFalse(journal.exists())
+    }
+
+    @Test
+    fun aReRunThatFinishesRepliesAndClearsTheJournal() = runBlocking<Unit> {
+        val journal = tempJournal()
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@agent draft", 1L, sender = op)
+        val first = Life(journal, listOf(trigger)) { CompletableDeferred<Unit>().await(); BrainOutcome.Output("never") }
+        first.harness.handleAll(listOf(trigger))
+        until("first run") { first.prompts.size == 1 }
+        first.shutdown()
+        val second = Life(journal, listOf(trigger)) { BrainOutcome.Output("all done") }
+        second.recover()
+        until("reply") { "all done" in second.harness.replies }
+        until("journal cleared") { !journal.exists() }
+    }
+
+    @Test
+    fun aDroppedJobWhoseTriggersAreGoneIsApologisedFor() = runBlocking<Unit> {
+        val journal = tempJournal()
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@agent draft", 1L, sender = op)
+        val first = Life(journal, listOf(trigger)) { CompletableDeferred<Unit>().await(); BrainOutcome.Output("never") }
+        first.harness.handleAll(listOf(trigger))
+        until("first run") { first.prompts.size == 1 }
+        first.shutdown()
+        val second = Life(journal, emptyList()) { BrainOutcome.Output("done") }
+        second.recover()
+        assertEquals(listOf(dm), second.apologies.map { it.first })
+        assertTrue(second.harness.replies.isEmpty())
+    }
+
+    @Test
+    fun aDroppedScheduledJobIsNotReRunOrAnnounced() = runBlocking<Unit> {
+        val journal = tempJournal()
+        val s = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+        val first = JobRunner(s, JobLedger(null, 10), prefix = "", journal = journal)
+        first.submit(dm, setOf("op"), {}, {}, schedule = "s1", triggers = listOf(Uuid.random())) { CompletableDeferred<Unit>().await(); BrainOutcome.Output("never") }
+        until("running") { first.busy(dm, scheduled = true) && first.status().startsWith("Working on job 1") }
+        first.stop()
+        s.coroutineContext[kotlinx.coroutines.Job]!!.let { it.cancel(); it.join() }
+        val logs = CopyOnWriteArrayList<String>()
+        JobRunner(scope, JobLedger(null, 10), logs::add, prefix = "", journal = journal)
+            .recoverDropped(resume = { error("scheduled jobs are not re-run") }) { _, _ -> error("scheduled jobs are not announced") }
+        assertTrue(logs.any { "scheduled job 1 was dropped by a restart" in it }, logs.toString())
+        assertFalse(journal.exists())
+    }
 }

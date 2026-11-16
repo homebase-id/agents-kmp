@@ -196,6 +196,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
 
     val job = coroutineContext.job
     Runtime.getRuntime().addShutdownHook(Thread {
+        jobs?.stop()
         job.cancel()
         runBlocking { job.join() }
         log("stopped")
@@ -209,7 +210,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     }
     toolServer?.let { log("chat tools on 127.0.0.1:${it.port} (per-run bearer token, loopback only)") }
     notifier?.start()
-    jobs?.recoverDropped { conversation, text ->
+    jobs?.recoverDropped(resume = { processor.resumeDropped(it) }) { conversation, text ->
         sendToConversation(session, config.allowlist, conversation, text)
         if (notifier != null && conversation != notifier.ownerConversation()) {
             notifier.notify(text.removePrefix(config.replyPrefix).trim(), Urgency.INFO, "restart")

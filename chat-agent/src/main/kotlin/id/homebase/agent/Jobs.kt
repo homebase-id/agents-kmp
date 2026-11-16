@@ -14,6 +14,9 @@ const val ACK_QUIET_MS = 5 * 60_000L
 
 enum class JobStatus { DONE, FAILED, CANCELLED }
 
+// a job a restart dropped (journal), with what a re-run needs: the prompt is rebuilt from history, so trigger ids suffice
+class DroppedJob(val id: Int, val conversation: Uuid, val operators: Set<String>, val triggers: List<Uuid>, val attempt: Int, val scheduled: Boolean)
+
 class JobReport(val id: Int, val conversation: Uuid, val status: JobStatus, val durationMs: Long, val firstLine: String, val schedule: String? = null)
 
 class JobRunner(
@@ -30,6 +33,8 @@ class JobRunner(
 ) {
     private class Job(val id: Int, val conversation: Uuid, val operators: Set<String>, val work: suspend () -> BrainOutcome, val deliver: suspend (String) -> Unit, val schedule: String?, val join: ((List<ChatMsg>) -> Unit)?) {
         var ready = false
+        // ended by the shutdown, not by finishing: its journal line stays so the next start can recover it
+        var dropped = false
         var settleTimer: kotlinx.coroutines.Job? = null
         @Volatile var userCancelled = false
         var startedAt = 0L
@@ -44,6 +49,12 @@ class JobRunner(
     private val queue = ArrayDeque<Job>()
     private val running = HashMap<Boolean, Job>()
     private var nextId = 1
+    @Volatile private var stopping = false
+    // a dropped job's line is in the journal, so it must not be deleted when the runner goes idle
+    private var kept = false
+
+    // the process is shutting down: jobs that end from here on without a result stay in the journal
+    fun stop() { stopping = true }
 
     suspend fun submit(
         conversation: Uuid,
@@ -54,17 +65,20 @@ class JobRunner(
         join: ((List<ChatMsg>) -> Unit)? = null,
         // the "On it" / "Got it" holding message; defaults to announce (refusals always go through announce)
         holding: (suspend (String) -> Unit)? = null,
+        // the trigger message ids and how many restarts already dropped this request (a re-run was charged the first time)
+        triggers: List<Uuid> = emptyList(),
+        attempt: Int = 0,
         work: suspend () -> BrainOutcome,
     ): String {
         val accepted = synchronized(lock) {
-            if (!operators.all(ledger::allows)) {
+            if (attempt == 0 && !operators.all(ledger::allows)) {
                 null
             } else {
-                operators.forEach(ledger::record)
+                if (attempt == 0) operators.forEach(ledger::record)
                 val job = Job(nextId++, conversation, operators, work, deliver, schedule, join.takeIf { schedule == null })
                 val ahead = queue.lastOrNull { it.scheduled == job.scheduled } ?: running[job.scheduled]
                 queue.addLast(job)
-                journal?.appendText("+\t${job.id}\t$conversation\n")
+                journal?.appendText("+\t${job.id}\t$conversation\t${if (schedule != null) "scheduled" else "chat"}\t$attempt\t${operators.joinToString(",")}\t${triggers.joinToString(",")}\n")
                 job to ahead?.id
             }
         }
@@ -131,6 +145,7 @@ class JobRunner(
     fun merge(conversation: Uuid, operators: Set<String>, triggers: List<ChatMsg>): Boolean = synchronized(lock) {
         val job = queue.lastOrNull { it.join != null && it.conversation == conversation && it.operators == operators } ?: return false
         job.join!!(triggers)
+        journal?.appendText("t\t${job.id}\t${triggers.joinToString(",") { it.id.toString() }}\n")
         // not yet released: release() starts the settle timer after the ack
         if (job.ready || job.settleTimer != null) settle(job)
         log("$conversation ${triggers.size} trigger(s) joined waiting job ${job.id}")
@@ -148,20 +163,45 @@ class JobRunner(
         if (ledger.markNotified(operator)) announce(tagged(prefix, "I've hit today's job limit, try again tomorrow."))
     }
 
-    suspend fun recoverDropped(announce: suspend (Uuid, String) -> Unit) {
-        val live = LinkedHashMap<String, String>()
+    // a chat job dropped once is handed to resume (true = re-queued); a second drop, an old journal line or a failed resume gets the apology; a scheduled one only logs (its next slot runs it)
+    suspend fun recoverDropped(resume: (suspend (DroppedJob) -> Boolean)? = null, announce: suspend (Uuid, String) -> Unit) {
+        val live = LinkedHashMap<String, DroppedJob>()
         journal?.takeIf { it.exists() }?.readLines().orEmpty().forEach { line ->
             val parts = line.split('\t')
+            fun ids(field: String?) = field.orEmpty().split(',').mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             when {
-                parts.size == 3 && parts[0] == "+" -> live[parts[1]] = parts[2]
+                parts.size >= 3 && parts[0] == "+" -> {
+                    val conversation = runCatching { Uuid.parse(parts[2]) }.getOrNull() ?: return@forEach
+                    // a 3-field line predates re-runs: no triggers, so it can only be apologised for
+                    val attempt = parts.getOrNull(4)?.toIntOrNull() ?: RERUN_LIMIT
+                    val operators = parts.getOrNull(5).orEmpty().split(',').filter { it.isNotEmpty() }.toSet()
+                    live[parts[1]] = DroppedJob(parts[1].toIntOrNull() ?: 0, conversation, operators, ids(parts.getOrNull(6)), attempt, parts.getOrNull(3) == "scheduled")
+                }
+                parts.size == 3 && parts[0] == "t" -> live[parts[1]]?.let { d -> live[parts[1]] = DroppedJob(d.id, d.conversation, d.operators, (d.triggers + ids(parts[2])).distinct(), d.attempt, d.scheduled) }
                 parts.size == 2 && parts[0] == "-" -> live.remove(parts[1])
             }
         }
+        // re-runs journal themselves again from here
         journal?.delete()
-        for ((id, conversation) in live) {
-            val target = runCatching { Uuid.parse(conversation) }.getOrNull() ?: continue
+        for (d in live.values) {
+            if (d.scheduled) {
+                log("${d.conversation} scheduled job ${d.id} was dropped by a restart; not re-run, its next slot will fire")
+                continue
+            }
+            val resumed = resume != null && d.attempt < RERUN_LIMIT && d.triggers.isNotEmpty() && try {
+                resume(d)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("${d.conversation} re-run of job ${d.id} failed: ${e.message}")
+                false
+            }
+            if (resumed) {
+                log("${d.conversation} job ${d.id} dropped by a restart, re-queued")
+                continue
+            }
             try {
-                announce(target, tagged(prefix, "I restarted and lost your request. Could you send it again?"))
+                announce(d.conversation, tagged(prefix, "I restarted and lost your request. Could you send it again?"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -172,10 +212,11 @@ class JobRunner(
 
     private fun journalDrop(job: Job) {
         val f = journal ?: return
-        if (running.isEmpty() && queue.isEmpty()) f.delete() else f.appendText("-\t${job.id}\n")
+        if (running.isEmpty() && queue.isEmpty() && !kept) f.delete() else f.appendText("-\t${job.id}\n")
     }
 
     private fun startNext() {
+        if (stopping) return
         for (lane in listOf(false, true)) {
             if (lane in running) continue
             val job = queue.firstOrNull { it.scheduled == lane }?.takeIf { it.ready } ?: continue
@@ -203,6 +244,12 @@ class JobRunner(
                 line = failureLine(e.message ?: e.toString())
                 tagged(prefix, "Sorry, I couldn't finish that: $line")
             }
+            // the shutdown signal also reaches the brain, so a run failing now failed because of it: no "Sorry", the next start re-runs it
+            if (stopping && status == JobStatus.FAILED) {
+                job.dropped = true
+                log("job ${job.id} ended by the shutdown, left for the next start")
+                return@launch
+            }
             try {
                 if (text != null) job.deliver(text)
             } catch (e: CancellationException) {
@@ -212,8 +259,10 @@ class JobRunner(
             }
             report(job, status, line)
         }.also {
-            it.invokeOnCompletion {
-                synchronized(lock) { job.ackTimer?.cancel(); if (running[job.scheduled] === job) running.remove(job.scheduled); journalDrop(job); startNext() }
+            it.invokeOnCompletion { cause ->
+                // cancelled but not by the operator = the scope is shutting down: keep the journal line
+                if (cause != null && !job.userCancelled) job.dropped = true
+                synchronized(lock) { if (job.dropped) kept = true; job.ackTimer?.cancel(); if (running[job.scheduled] === job) running.remove(job.scheduled); if (!job.dropped) journalDrop(job); startNext() }
             }
         }
     }
@@ -259,6 +308,9 @@ class JobRunner(
         tagged(prefix, "Cancelled job $target.")
     }
 }
+
+// a dropped request is re-run this many times; dropped again, it gets the apology
+private const val RERUN_LIMIT = 1
 
 class JobLedger(
     private val file: File?,

@@ -426,6 +426,25 @@ class WatchProcessor(
         submitJob(runner, listOf(trigger), conversation, setOf(operator), announce = { safeReply(conversation, it) }) {}
     }
 
+    // a chat job a restart dropped: its triggers are found again in history and re-queued once; false = cannot, the runner apologises
+    suspend fun resumeDropped(dropped: DroppedJob): Boolean {
+        val runner = jobs ?: return false
+        val conversation = dropped.conversation
+        if (!allow.allowsConversation(conversation) || !allow.allowsSend(conversation)) return false
+        val members = allow.info(conversation)?.members
+        val wanted = dropped.triggers.toSet()
+        // synthetic triggers (approval follow-up, peer handoff) were never in the chat, so they are not found: apology
+        val triggers = history(conversation).filter { it.id in wanted }.sortedBy { it.userDate }
+        if (triggers.isEmpty()) return false
+        // still operator triggers from the same operators (config may have changed while stopped)
+        if (triggers.any { trust.tier(members, isNoteToSelf(conversation), setOf(it.sender), conversation) != Tier.OPERATOR || effectiveSender(it).toString() !in dropped.operators }) return false
+        if (!safeReply(conversation, tagged(config.replyPrefix, "I restarted mid-task; picking it back up."))) return false
+        lastSpoke[conversation] = clock()
+        log("$conversation re-running job ${dropped.id} dropped by a restart (${triggers.size} trigger(s))")
+        submitJob(runner, triggers, conversation, triggers.map { effectiveSender(it).toString() }.toSet(), announce = { safeReply(conversation, it) }, attempt = dropped.attempt + 1) {}
+        return true
+    }
+
     suspend fun fireDue() {
         val store = schedules ?: return
         val runner = jobs ?: return
@@ -451,7 +470,7 @@ class WatchProcessor(
         }
     }
 
-    private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null): Prepared {
+    private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null, restarted: Boolean = false): Prepared {
         val members = allow.info(conversation)?.members
         val noteToSelf = isNoteToSelf(conversation)
         val shared = tier == Tier.OPERATOR && config.operatorContext == OperatorContext.ALL && !trust.fullyTrusted(members, noteToSelf, conversation)
@@ -475,6 +494,7 @@ class WatchProcessor(
             header(conversation), handoff, NOTIFY_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && notifier != null },
             peersPromptLine(config.peers).takeIf { tier == Tier.OPERATOR && config.peers.isNotEmpty() && leaseFor != null && handoff == null },
             PROGRESS_PROMPT_LINE.takeIf { progress },
+            RESTARTED_PROMPT_LINE.takeIf { restarted },
         ).joinToString("\n").ifEmpty { null }
         val ctx = listOfNotNull(context(conversation), noticeLine).joinToString("\n").ifEmpty { null }
         return Prepared(buildPrompt(fullTriggers, fullPast, awayMode, head, ctx, attachments = attachments, omittedParents = omitted, discussion = discussion, discussionHeading = heading, timed = shared, historyLimit = if (tier == Tier.LOCKED) config.lockedHistory else HISTORY_LIMIT, unprompted = mode != Cue.ADDRESSED, followUp = mode == Cue.FOLLOWUP, canJoin = canJoin), attachments)
@@ -489,11 +509,13 @@ class WatchProcessor(
         schedule: String? = null,
         // a peer handoff: its own job (never merged with, or joined by, the owner's triggers) with this head line
         handoff: String? = null,
+        // > 0: a re-run of a request a restart dropped
+        attempt: Int = 0,
         done: (String) -> Unit,
     ) {
         // a later trigger can join while the job waits, so the prompt is built when it starts (fresh history then; drop this tick's copy)
         fetched.remove(conversation)
-        if (schedule == null && handoff == null && runner.merge(conversation, operators, sorted)) return done("job")
+        if (schedule == null && handoff == null && attempt == 0 && runner.merge(conversation, operators, sorted)) return done("job")
         val triggers = ArrayList<ChatMsg>()
         // view-once bytes a locked run kept for these triggers move to the job, so settling them does not wipe them first
         val held = java.util.concurrent.ConcurrentHashMap<Uuid, List<Attachment>>()
@@ -527,13 +549,15 @@ class WatchProcessor(
             },
             schedule = schedule,
             join = join.takeIf { handoff == null },
+            triggers = sorted.map { it.id },
+            attempt = attempt,
             work = {
                 val all = synchronized(triggers) { triggers.distinctBy { it.id }.sortedBy { it.userDate } }
                 var prepared: Prepared? = null
                 val lease = leaseFor?.invoke(conversation, Tier.OPERATOR, effectiveSender(all.last()))
                 live = lease
                 try {
-                    prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null, handoff = handoff)
+                    prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null, handoff = handoff, restarted = attempt > 0)
                     runOperator(conversation, prepared, lease, scheduled = schedule != null).also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
                         carded = it is BrainOutcome.Output && (lease?.cards ?: 0) > 0

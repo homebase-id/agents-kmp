@@ -8,6 +8,9 @@ private const val MESSAGE_CODEPOINTS = 1000
 const val NOTIFY_PROMPT_LINE =
     "When you are blocked on a decision only the owner can make, call notify_owner with urgency attention; use urgency urgent only for something that cannot wait (prod down, data at risk, a deadline)."
 // operator chat jobs only (never scheduled): the brain says what it is doing on long work, so the generic late ack rarely fires
+const val RESTARTED_PROMPT_LINE =
+    "You were restarted in the middle of this request and this is a re-run. Check the history for what you already sent or did (messages, approval requests, posts) and do not repeat it; carry on from there. View-once or ephemeral attachments from the original request are gone; if you need one, ask for it again."
+
 const val PROGRESS_PROMPT_LINE =
     "If this task will clearly take more than about a minute (research, many files, long drafting), first send ONE short, specific line with send_message saying what you are doing and a rough ETA (e.g. \"Reading the Tauri PRs, draft in ~5 min\"), then do the work. For quick answers send nothing extra. Never send a generic \"on it\"."
 private val TIME_FORMAT = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneOffset.UTC)

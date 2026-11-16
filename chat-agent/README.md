@@ -651,8 +651,14 @@ Operators (in a conversation that passes the allowlist) can send `@<nick> status
 `@<nick> cancel` (or `@<nick> cancel <n>`); from anyone else these are ordinary chat text. A job can be cancelled only from
 the conversation that started it (or by a listed `operators=` identity who is a member of that conversation). `maxJobsPerDay` is a per-operator budget: one operator reaching it does not block another. The capped operator gets one
 `🤖 I've hit today's job limit, try again tomorrow.` per day and is ignored after that; `@<nick> status` shows their own `your jobs today: used/limit`. Jobs do not count against `maxRunsPerHour` /
-`maxRunsPerDay`. Queued and running jobs are not restarted after a restart of `watch`: each affected conversation gets
-`I restarted and lost your request. Could you send it again?` (tracked in `jobs-pending.txt`). A failed job's message
+`maxRunsPerDay`. Queued and running jobs are tracked in `jobs-pending.txt` (conversation, operators, trigger message ids,
+attempt). A stop (SIGTERM, `systemctl restart`) keeps the file: a job the shutdown ends sends no `Sorry`, since the signal
+also reaches the brain. On the next start a dropped chat job whose triggers are still in the conversation history (and still
+from operators) is re-queued once, without a second job charge: the conversation gets `I restarted mid-task; picking it back up.`
+and the prompt says it is a re-run (check what was already sent; view-once and ephemeral attachments are gone, ask again).
+A job dropped a second time, one whose triggers are gone (approval follow-ups and peer handoffs have no chat message), or an
+old journal line gets `I restarted and lost your request. Could you send it again?` instead. A dropped scheduled job is only
+logged: its next slot runs it. There is no grace period on stop: the running job is cut off, not waited for. A failed job's message
 is one line, stripped of robot-emoji spoofing and cut at 120 characters. `operatorBrain` is any command (prompt on stdin, reply on
 stdout), e.g. `claude -p --dangerously-skip-permissions` or `codex exec -`.
 

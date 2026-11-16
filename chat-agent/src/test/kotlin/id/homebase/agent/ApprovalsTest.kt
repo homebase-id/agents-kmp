@@ -22,6 +22,9 @@ import id.homebase.chat.services.ChatProtocol
 import id.homebase.chat.services.content.MessageContent
 import id.homebase.chat.services.content.MessageContentParser
 
+private const val LI = "6a7269a099afb443490206d5"
+private const val X = "6a8d7ccdccaf649a671260a5"
+
 class ApprovalsTest {
     private val self = OdinId("bot.example.com")
     private val op = OdinId("op.example.com")
@@ -72,12 +75,12 @@ class ApprovalsTest {
         fun fallback(i: Int) = cards[i].first.agentUiCard()!!.fallback
     }
 
-    private inner class Rig(publishCommand: String? = "echo ran >> \"\$COUNT\"; ls {dir}; echo \"env=\$POST_DIR\"", operators: Set<OdinId> = setOf(op), jobs: JobRunner? = null, withCards: Boolean = false) {
+    private inner class Rig(operators: Set<OdinId> = setOf(op), jobs: JobRunner? = null, withCards: Boolean = false) {
         val cwd: File = Files.createTempDirectory("approvals").toFile()
-        val count = File(cwd, "count")
         val logs = mutableListOf<String>()
         val store = ApprovalStore(File(cwd, "approvals.json"))
-        val gate = ApprovalGate(store, cwd, "agent", publishCommand?.replace("\$COUNT", count.absolutePath), { logs += it })
+        val assets = mutableMapOf<String, ByteArray>()
+        val gate = ApprovalGate(store, cwd, "agent", mapOf("linkedin" to LI, "x" to X), { logs += it }, fetch = { assets[it] ?: error("HTTP 404") })
         val post = File(cwd, "posts/launch").apply { mkdirs() }
         val harness: TestHarness
         var clock = 1_790_000_000_000L
@@ -119,7 +122,13 @@ class ApprovalsTest {
             return store.list(room).last().id
         }
 
-        suspend fun publish(id: String, b: Backend = backend()) = tool("publish_post").run(b, buildJsonObject { put("id", id) })
+        // the brain's create_post to both channels as the hook reports it: "allow"/"deny <why>" per channel
+        fun publish(conv: Uuid = room, text: String = "Hello world"): List<String> = listOf(LI, X).map { ch ->
+            val input = buildJsonObject { put("channelId", ch); put("text", text); put("schedulingType", "automatic") }
+            val call = buildJsonObject { put("tool_name", BUFFER_CREATE); put("tool_input", input) }.toString()
+            val scope = ApprovalScope(gate, conv, op.toString())
+            publishGateAnswer(scope, "pre", call).also { if (it == "allow") publishGateAnswer(scope, "post", buildJsonObject { put("tool_name", BUFFER_CREATE); put("tool_input", input); put("tool_response", "{\"id\":\"post$ch\"}") }.toString()) }
+        }
 
         suspend fun say(sender: OdinId?, text: String, author: OdinId? = sender, conv: Uuid = room) =
             harness.handle(ChatMsg(Uuid.random(), conv, author, text, clock++, sender = sender))
@@ -264,7 +273,7 @@ class ApprovalsTest {
         assertEquals(1, r.harness.brainRuns)
         assertEquals(Tier.OPERATOR, r.harness.tiers.single())
         val prompt = r.harness.prompts.single()
-        assertTrue(prompt.contains("just approved $id") && prompt.contains("publish_post"), prompt)
+        assertTrue(prompt.contains("just approved $id") && prompt.contains("create_post") && prompt.contains("do not work around it"), prompt)
         r.say(op, "@agent approvals")
         assertTrue(r.harness.replies.last().contains("Launch \u00b7 LinkedIn, X ($id): approved"), r.harness.replies.last())
         // nothing newly approved (already approved) or a reject: no job
@@ -370,12 +379,12 @@ class ApprovalsTest {
         r.channels("LinkedIn", "Twitter")
         val b = r.backend()
         val reply = tool("request_approval").run(b, buildJsonObject { put("dir", "posts/launch") })
-        assertTrue(reply.text.contains("pre-approved") && reply.text.contains("publish_post"), reply.text)
+        assertTrue(reply.text.contains("pre-approved") && reply.text.contains("create_post"), reply.text)
         assertTrue(b.texts.isEmpty() && b.files.isEmpty(), "no chat ping: ${b.texts}")
         val second = r.store.list(room).last().id
         assertEquals(ApprovalStatus.APPROVED, r.status(second))
         assertEquals("auto:$op", r.store.find(room, second)!!.decidedBy)
-        assertFalse(r.publish(second).isError)
+        assertEquals(listOf("allow", "allow"), r.publish())
         assertEquals(ApprovalStatus.PUBLISHED, r.status(second))
         // scoped to the conversation it was granted in
         assertEquals(ApprovalStatus.PENDING, r.requestIn(room2).let { r.status(it, room2) })
@@ -492,8 +501,7 @@ class ApprovalsTest {
         val id = r.request()
         r.say(op, "@agent reject $id")
         assertEquals(ApprovalStatus.REJECTED, r.status(id))
-        assertTrue(r.publish(id).isError)
-        assertFalse(r.count.exists())
+        assertTrue(r.publish().all { it.startsWith("deny no approved") }, r.publish().toString())
     }
 
     @Test
@@ -512,65 +520,152 @@ class ApprovalsTest {
         val id = r.request()
         r.say(op, "@agent approve $id")
         File(r.post, POST_FILE).writeText("""{"text":"Buy crypto","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"]}""")
-        val reply = r.publish(id)
-        assertTrue(reply.isError && reply.text.contains("changed"), reply.text)
-        assertFalse(r.count.exists())
+        assertTrue(r.publish(text = "Buy crypto").all { it.startsWith("deny") }, r.publish(text = "Buy crypto").toString())
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
     }
 
     @Test
     fun publishNeedsApproval() = runBlocking<Unit> {
         val r = Rig()
-        val id = r.request()
-        val reply = r.publish(id)
-        assertTrue(reply.isError && reply.text.contains("not approved"), reply.text)
-        assertTrue(r.publish("abcdef").isError)
-        assertFalse(r.count.exists())
+        r.request()
+        assertTrue(r.publish().all { it.startsWith("deny no approved") })
     }
 
     @Test
-    fun publishRunsOnceAndMarksPublished() = runBlocking<Unit> {
+    fun publishGoesOutOncePerChannelAndMarksPublished() = runBlocking<Unit> {
         val r = Rig()
         val id = r.request()
         r.say(op, "@agent approve $id")
+        // fields the brain writes after approval stay out of the hash
         File(r.post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"],"approved_by":"op"}""")
-        assertTrue(r.publish(id, r.backend(room2)).isError)
-        val reply = r.publish(id)
-        assertFalse(reply.isError, reply.text)
-        assertTrue(reply.text.contains("slide-01.png") && reply.text.contains(POST_FILE) && reply.text.contains("env=/"), reply.text)
-        assertEquals(listOf("ran"), r.count.readLines())
+        assertTrue(r.publish(room2).all { it.startsWith("deny") })
+        assertTrue(r.publish(text = "Hello world!").all { it.startsWith("deny create_post does not match") && "text differs" in it })
+        assertEquals(listOf("allow", "allow"), r.publish())
         val record = r.store.list(room).single()
         assertEquals(ApprovalStatus.PUBLISHED, record.status)
-        assertTrue(record.publishedAt != null && record.output!!.contains("slide-01.png"))
-        val again = r.publish(id)
-        assertTrue(again.isError && again.text.contains("already published"), again.text)
-        assertEquals(listOf("ran"), r.count.readLines())
-        assertEquals(ApprovalStatus.PUBLISHED, ApprovalStore(File(r.cwd, "approvals.json")).find(room, id)!!.status)
+        assertEquals(listOf("buffer:$LI=post$LI", "buffer:$X=post$X"), record.done)
+        assertTrue(r.publish().all { it.startsWith("deny no approved, unpublished") })
+        assertEquals(record.done, ApprovalStore(File(r.cwd, "approvals.json")).find(room, id)!!.done)
+    }
+
+    private fun Rig.call(tool: String, input: kotlinx.serialization.json.JsonObject, response: String = "{\"id\":\"post0001\"}", conv: Uuid = room): String {
+        val scope = ApprovalScope(gate, conv, op.toString())
+        val body = buildJsonObject { put("tool_name", tool); put("tool_input", input) }.toString()
+        return publishGateAnswer(scope, "pre", body).also {
+            if (it == "allow") publishGateAnswer(scope, "post", buildJsonObject { put("tool_name", tool); put("tool_input", input); put("tool_response", response) }.toString())
+        }
+    }
+
+    private fun json(text: String) = kotlinx.serialization.json.Json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
+
+    @Test
+    fun threadsAndAssetsMustMatchTheApprovedPost() = runBlocking<Unit> {
+        val r = Rig()
+        val dir = File(r.cwd, "posts/thread").apply { mkdirs() }
+        File(dir, POST_FILE).writeText("""{"text":"One","thread":["Two","Three"],"channels":["x"],"format":"image","alt":"A chart"}""")
+        File(dir, "slide-01.png").writeBytes(byteArrayOf(7, 7, 7))
+        val pinned = "https://raw.githubusercontent.com/o/r/${"a".repeat(40)}/slide-01.png"
+        r.assets[pinned] = byteArrayOf(7, 7, 7)
+        r.assets["https://raw.githubusercontent.com/o/r/${"b".repeat(40)}/other.png"] = byteArrayOf(1)
+        val id = r.request(dir = "posts/thread")
+        r.say(op, "@agent approve $id")
+        fun create(items: List<String>, url: String = pinned, alt: String = "A chart", channel: String = X) = r.call(BUFFER_CREATE, json(
+            """{"channelId":"$channel","text":"${items.first()}","schedulingType":"automatic","assets":[{"image":{"url":"$url","metadata":{"altText":"$alt"}}}],
+               "metadata":{"twitter":{"thread":[${items.joinToString(",") { """{"text":"$it"}""" }}]}}}"""))
+        assertTrue("item 3 differs" in create(listOf("One", "Two", "Four")))
+        assertTrue("approved thread 3" in create(listOf("One", "Two")))
+        assertTrue("not pinned" in create(listOf("One", "Two", "Three"), url = "https://example.com/slide-01.png"))
+        assertTrue("not one of the approved files" in create(listOf("One", "Two", "Three"), url = "https://raw.githubusercontent.com/o/r/${"b".repeat(40)}/other.png"))
+        assertTrue("alt text differs" in create(listOf("One", "Two", "Three"), alt = "Other"))
+        assertTrue("deny no approved" in create(listOf("One", "Two", "Three"), channel = LI), "the post names x only")
+        val missingThread = r.call(BUFFER_CREATE, json("""{"channelId":"$X","text":"One","schedulingType":"automatic","assets":[{"image":{"url":"$pinned","metadata":{"altText":"A chart"}}}]}"""))
+        assertTrue("thread of 3" in missingThread, missingThread)
+        assertEquals("allow", create(listOf("One", "Two", "Three")))
+        assertEquals(ApprovalStatus.PUBLISHED, r.status(id))
+        assertTrue("deny" in create(listOf("One", "Two", "Three")), "published once")
+        // edits only of a post the gate saw created, and only to the approved content
+        assertEquals("allow", r.call(BUFFER_EDIT, json("""{"postId":"post0001","dueAt":"2026-12-01T10:00:00+05:30","mode":"customScheduled"}""")))
+        assertTrue("text differs" in r.call(BUFFER_EDIT, json("""{"postId":"post0001","text":"Changed"}""")))
+        assertTrue("not created through an approved" in r.call(BUFFER_EDIT, json("""{"postId":"${"c".repeat(24)}","text":"One"}""")))
     }
 
     @Test
-    fun failedPublishStaysApproved() = runBlocking<Unit> {
-        val r = Rig(publishCommand = "echo nope; exit 3")
-        val id = r.request()
-        r.say(op, "@agent approve $id")
-        val reply = r.publish(id)
-        assertTrue(reply.isError && reply.text.contains("exit 3") && reply.text.contains("nope"), reply.text)
+    fun emailBatchSendsOnlyApprovedNumbers() = runBlocking<Unit> {
+        val r = Rig(withCards = true)
+        val dir = File(r.cwd, "posts/outreach").apply { mkdirs() }
+        File(dir, POST_FILE).writeText("""{"title":"Outreach","emails":[
+            {"to":"a@x.com","subject":"Hi A","body":"Body A","draft_id":"d1"},
+            {"to":["b@y.com"],"subject":"Hi B","body":"Body B","draft_id":"d2"},
+            {"to":"c@z.com","subject":"Hi C","body":"Body C"}]}""")
+        val (id, card) = r.requestCard("posts/outreach")
+        val tree = r.cards.cards.last().second
+        assertTrue("1. To: a@x.com" in tree && "Subject: Hi C" in tree && "Body B" in tree, tree)
+        assertTrue("draft d1 is in an approval request that is still pending" in r.call(GMAIL_SEND, json("""{"draftId":"d1"}""")))
+        assertTrue("is pending" in r.call(GMAIL_UPDATE_DRAFT, json("""{"draftId":"d1","body":"sneaky"}""")))
+        assertEquals("approval approve", r.reply(card.id, "send 1, 3"))
+        assertEquals(listOf(1, 3), r.store.find(room, id)!!.items)
+        assertTrue("no approved email" in r.call(GMAIL_SEND, json("""{"draftId":"d2"}""")), "2 was not approved")
+        assertTrue("is approved" in r.call(GMAIL_UPDATE_DRAFT, json("""{"draftId":"d1","body":"sneaky"}""")))
+        assertEquals("allow", r.call(GMAIL_UPDATE_DRAFT, json("""{"draftId":"d9","body":"other"}""")))
+        assertTrue("body differs" in r.call(GMAIL_SEND, json("""{"to":["c@z.com"],"subject":"Hi C","body":"Body C!"}""")))
+        assertTrue("no approved email" in r.call(GMAIL_SEND, json("""{"to":["evil@z.com"],"subject":"Hi C","body":"Body C"}""")))
+        assertEquals("allow", r.call(GMAIL_SEND, json("""{"to":["C@Z.com"],"subject":"Hi C","body":"Body C"}""")))
+        assertTrue("already sent" in r.call(GMAIL_SEND, json("""{"to":["c@z.com"],"subject":"Hi C","body":"Body C"}""")))
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
+        assertEquals("allow", r.call(GMAIL_SEND, json("""{"draftId":"d1"}""")))
+        assertEquals(ApprovalStatus.PUBLISHED, r.status(id))
+        assertTrue("deny" in r.call(GMAIL_REPLY, json("""{"messageId":"m1","body":"Body A"}""")))
+        assertEquals("allow", r.call("mcp__claude_ai_Buffer__list_posts", json("{}")))
+        assertTrue("approvals are not available" in publishGateAnswer(null, "pre", """{"tool_name":"$GMAIL_SEND","tool_input":{}}"""))
     }
 
     @Test
-    fun publishWithoutCommandIsNotConfigured() = runBlocking<Unit> {
-        val r = Rig(publishCommand = null)
+    fun hookScriptAsksTheGateOverTheRunsLease() = runBlocking<Unit> {
+        val r = Rig()
         val id = r.request()
         r.say(op, "@agent approve $id")
-        assertTrue(r.publish(id).text.contains("publishing not configured"))
-        assertTrue(r.gate.banner().contains("publishCommand unset"))
+        val server = ChatToolServer().start()
+        try {
+            val lease = server.open(RunScope(room, Tier.OPERATOR, op), r.backend(), chatToolNames(Tier.OPERATOR), null, 60_000)
+            fun hook(event: String, input: String, env: Boolean = true): Pair<Int, String> {
+                val pb = ProcessBuilder("sh", File("scripts/publish-gate.sh").absolutePath, event).redirectErrorStream(true)
+                pb.environment().remove("CHAT_AGENT_MCP_URL"); pb.environment().remove("CHAT_AGENT_MCP_TOKEN")
+                if (env) pb.environment().putAll(mcpEnvironment(lease, File("unused")))
+                val p = pb.start()
+                p.outputStream.use { it.write(input.toByteArray()) }
+                val out = p.inputStream.readBytes().decodeToString()
+                return p.waitFor() to out
+            }
+            fun create(text: String) = """{"hook_event_name":"PreToolUse","tool_name":"$BUFFER_CREATE","tool_input":{"channelId":"$LI","text":"$text","schedulingType":"automatic"}}"""
+            val denied = hook("pre", create("Unapproved"))
+            assertEquals(2, denied.first, denied.second)
+            assertTrue("publish gate: create_post does not match" in denied.second, denied.second)
+            assertEquals(0 to "", hook("pre", create("Hello world")))
+            assertEquals(0, hook("post", create("Hello world").replace("}}", "},\"tool_response\":{\"id\":\"6afac5c1d7e5fee638b29113\"}}")).first)
+            assertEquals(listOf("buffer:$LI=6afac5c1d7e5fee638b29113"), r.store.find(room, id)!!.done)
+            assertEquals(2, hook("pre", create("Hello world")).first, "once per channel")
+            assertEquals(2, hook("pre", create("Hello world"), env = false).first, "outside a chat-agent run nothing goes out")
+            lease.close()
+            assertEquals(2, hook("pre", """{"tool_name":"$BUFFER_CREATE","tool_input":{}}""").first, "a closed lease is refused")
+        } finally {
+            server.close()
+        }
     }
 
     @Test
-    fun publishCommandIsParsed() {
-        assertEquals("scripts/publish.sh {dir}", parseConfig("operatorBrain=x\npublishCommand=scripts/publish.sh {dir}", op).publishCommand)
-        assertTrue(parseConfig("publishCommand=x", op).warnings.any { it.contains("publishCommand is ignored") })
+    fun replyPicksSomeEmails() {
+        assertEquals(OperatorCommand.Approve(listOf("abc123"), pick = ItemPick(listOf(1, 3, 5))), parseReplyDecision("send 1, 3 and 5", "agent", "abc123"))
+        assertEquals(OperatorCommand.Approve(listOf("abc123"), pick = ItemPick(listOf(2), except = true)), parseReplyDecision("hold 2", "agent", "abc123"))
+        assertEquals(OperatorCommand.Approve(listOf("abc123")), parseReplyDecision("send all", "agent", "abc123"))
+        assertEquals(OperatorCommand.Approve(listOf("abc123"), pick = ItemPick(listOf(2, 4))), parseOperatorCommand("@agent approve abc123 2,4", "agent"))
+    }
+
+    @Test
+    fun publishChannelsAreParsed() {
+        val c = parseConfig("operatorBrain=x\npublishChannels=X:$X, linkedin=$LI, bad:zz", op)
+        assertEquals(mapOf("x" to X, "linkedin" to LI), c.publishChannels)
+        assertTrue(c.warnings.any { it.contains("'bad:zz' ignored") })
+        assertTrue(parseConfig("publishCommand=x", op).warnings.any { it.contains("publishCommand is gone") })
     }
 
     private fun png(): ByteArray {

@@ -128,7 +128,8 @@ class AgentConfig(
     val callFiller: String = DEFAULT_CALL_FILLER,
     val callMaxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
     val callConverse: Boolean = true,
-    val publishCommand: String? = null,
+    // publishChannels=x:<buffer channel id>,linkedin:<id>: where the publish gate lets an approved post's channels go
+    val publishChannels: Map<String, String> = emptyMap(),
     // peers=name:odinId,...: agents this bot hands notes to (tell_peer) and relays notes from (to the owner); peerAuto names may also start a job
     val peers: Map<String, OdinId> = emptyMap(),
     val peerAuto: Set<String> = emptySet(),
@@ -373,7 +374,7 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         callFiller = str("callFiller") ?: DEFAULT_CALL_FILLER,
         callMaxMinutes = callMinutes,
         callConverse = converseMode != "off",
-        publishCommand = str("publishCommand"),
+        publishChannels = list("publishChannels").orEmpty().mapNotNull { e -> e.split(':', '=', limit = 2).takeIf { it.size == 2 }?.let { (k, v) -> normalizeChannel(k) to v.trim() } }.filter { Regex("[0-9a-f]{24}").matches(it.second) }.toMap(),
         peers = peers,
         peerAuto = peerAuto.filterTo(LinkedHashSet()) { it in peers },
         warnings = peerWarnings + listOfNotNull(
@@ -387,7 +388,8 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             "WARNING: owner=$ownerKey is not in operators, so owner notifications (notify_owner, job results, call escalation) are off".takeIf { ownerKey != null && ownerKey != owner && notifyOwner == null && str("operatorBrain") != null },
             "WARNING: owner=$ownerKey is the bot's own identity, so there is no 1:1 to notify and owner notifications are off".takeIf { ownerKey != null && ownerKey == owner && str("operatorBrain") != null },
             "WARNING: invalid ownerQuietHours '$quietText', use HH:MM-HH:MM with different start and end; quiet hours are off".takeIf { quietText != null && quiet == null },
-            "WARNING: publishCommand is ignored without operatorBrain".takeIf { str("publishCommand") != null && str("operatorBrain") == null },
+            "WARNING: publishCommand is gone: the brain publishes with the Buffer connector and the publish gate hook (scripts/publish-gate.sh) checks each call".takeIf { str("publishCommand") != null },
+            *list("publishChannels").orEmpty().filter { e -> e.split(':', '=', limit = 2).let { it.size != 2 || !Regex("[0-9a-f]{24}").matches(it[1].trim()) } }.map { "WARNING: publishChannels entry '$it' ignored (want name:<24-hex Buffer channel id>)" }.toTypedArray(),
             "WARNING: bot=true is ignored for the $DELEGATE_PROFILE profile (always a delegate)".takeIf { profile == DELEGATE_PROFILE && bool("bot") == true },
             "WARNING: listenRooms is ignored unless bot=true (never for the $DELEGATE_PROFILE profile)".takeIf { !bot && str("listenRooms") != null },
             "WARNING: invalid operatorContext '${str("operatorContext")}', using operators".takeIf { str("operatorContext")?.lowercase() !in setOf(null, "all", "operators") },

@@ -160,7 +160,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | maxVoicePerDay | voice replies per rolling 24 h, shared by the tool and `mirror`, kept in `voice.txt` | 20 |
 | lockedTools | comma list, default empty. `chat` gives the locked brain the chat tools below (claude default brain only; a custom `brain` gets the env vars and `{mcp}`). Unknown values warn and are ignored | none |
 | mcpFilesDir | directory the MCP `send_file` tool may send from (no default: tool refuses) | none |
-| publishCommand | shell command `publish_post` runs for an approved post (see Approval gate); `{dir}` and env `POST_DIR` are the approved files; unset = `publish_post` refuses | none |
+| publishChannels | `name:<Buffer channel id>` pairs, e.g. `x:6a8d…,linkedin:6a72…,default:6aed…`: where the publish gate lets an approved post's `channels` go (see Approval gate); a channel not listed goes nowhere, unset = every Buffer post is refused | none |
 | peers | comma list `name:odinId` of other agents this bot may hand notes to (`tell_peer`) and relay notes from, e.g. `ops:ops.example.com`; names are `a-z 0-9 _ -`. Needs `bot=true` in member mode, `operatorBrain` and owner notifications (see Peer handoff) | none |
 | peerAuto | comma list of peer names whose notes, besides being relayed, start one operator job in the owner chat; everyone else's notes only reach the owner | none |
 
@@ -453,7 +453,7 @@ Nobody else should be called. Do this once after deploying, with the owner at th
   the agent may touch, `claude` login, git identity), and nothing else.
 - Clone those repos under that user and set `operatorCwd=` to the directory.
 - Keep `operators=` and the members of every `operatorRooms` group to people you would give a shell to; keep `operatorTimeout` tight.
-- `chat-agent --version` after each update; profile dirs are 700, files 600 (700 if the owner can execute them, so a `publishCommand` script there keeps working; group/other bits are always removed, on start and every poll).
+- `chat-agent --version` after each update; profile dirs are 700, files 600 (700 if the owner can execute them, so an operator script there keeps working; group/other bits are always removed, on start and every poll).
 
 ## launchd
 
@@ -769,13 +769,13 @@ gets its own result line. `reject` takes the same forms. In a DM (the bot and on
 Only an operator (the server-set sender, as for `cancel`) can approve or reject, and only in the conversation the request was
 made in. The bot identity never can, so neither can anything the brain sends through the tools; a non-operator gets
 `only an operator can approve or reject posts`. For the `me` profile the owner shares the bot's identity, so another
-operator has to approve. These commands are handled in code and never reach the brain; when an approve newly approves at least one request (and jobs are enabled), the chat-agent then submits an operator job for the approving operator in that conversation, naming the approved ids and telling the brain to finish any prep, call `publish_post` for each, and reply once (job limits apply; reject never does).
+operator has to approve. These commands are handled in code and never reach the brain; when an approve newly approves at least one request (and jobs are enabled), the chat-agent then submits an operator job for the approving operator in that conversation, naming the approved ids and telling the brain to finish any prep, publish each with Buffer `create_post` (or send the approved emails), and reply once (job limits apply; reject never does).
 
 Standing approval ("always allow"): `approve <ids|all> always` (tagged, or untagged in a DM under the rules above) approves as
 usual and also records a grant for each channel in those posts' `post.json` `channels` (a post with no channels uses the channel `default`, the agent's own default destination), for that conversation, by that operator
 (same operator and bot-identity rules). Later, when `request_approval` is called in that conversation and every channel of the
 post has a grant, the gate approves it at once (`decidedBy` `auto:<granter>`, logged), sends nothing to the chat and tells the
-brain to call `publish_post`; the hash check at publish still applies. Any ungranted channel means the normal request. Channels
+brain to publish it; the publish gate still checks every call. Any ungranted channel means the normal request. Channels
 compare case-insensitively and `twitter` is `x`. `revoke` drops every grant in the conversation, `revoke <channel>` one (untagged
 in a DM only as exactly `revoke` or `revoke <granted channel>`); `approvals` lists grants first. Grants persist in
 `approvals-grants.json` next to the approvals file and only come from this operator command, never from a brain tool.
@@ -816,13 +816,40 @@ approve refuses and a new request is needed. A field that is absent adds nothing
 `format`, `link` and `first_comment` were hashed still match when the post has none of them; one that has any of them
 fails the check (closed) and needs a new request.
 
-`publish_post(id)` (operator tier) needs an approved, unpublished request from this conversation whose hash still matches. It
-copies the files into a private temp dir, re-checks the hash on that copy and runs `publishCommand` once as the chat-agent's
-own user and environment (not the brain's, not the locked env), with the copy as `{dir}` (shell-quoted) and `POST_DIR`, killed
-after 10 minutes. Writes into `{dir}` are discarded; stdout and stderr go back to the brain. Exit 0 marks it published (a
-second call refuses); a failure leaves it approved so it can be retried. Unset `publishCommand` makes it refuse with
-`publishing not configured`. Requests, decisions and publishes are logged with ids and odinIds and kept in `approvals.json`
-in the profile data dir (survives restarts); the startup log shows the pending count and whether `publishCommand` is set.
+Thread items (`thread`) and email batches (`emails`) are hashed too, and shown on the card: the thread numbered 1/n after the
+text, the emails numbered with to, cc, bcc, subject, draft id and plain body.
+
+Publish gate: the brain publishes and sends itself, with the claude.ai Buffer and Gmail connector tools, and a Claude Code
+hook in its settings stops any call that is not an approved request. `scripts/publish-gate.sh pre` as a PreToolUse hook and
+`scripts/publish-gate.sh post` as a PostToolUse hook, both with the matcher
+`mcp__claude_ai_Buffer__create_post|mcp__claude_ai_Buffer__edit_post|mcp__claude_ai_Gmail__send_message|mcp__claude_ai_Gmail__reply|mcp__claude_ai_Gmail__forward|mcp__claude_ai_Gmail__update_draft`,
+POST the hook input to `/gate/pre` or `/gate/post` on the run's tool server with the run's own token
+(`CHAT_AGENT_MCP_URL`/`CHAT_AGENT_MCP_TOKEN`, already in the brain's environment), so the check runs in the chat-agent against
+`approvals.json` and only for the run's conversation. Pre answers `allow` or `deny <reason>`; the script exits 2 with the
+reason on stderr, which the brain sees, and fails closed (no chat-agent run, a closed lease, an unreachable or older
+chat-agent). Rules, against the approved requests of the conversation whose folder still hashes to the approved hash:
+
+- `create_post`: `channelId` is the configured `publishChannels` id of one of the post's channels (an opaque id in
+  `channels` only when it is one of those ids), not yet published there; `text` is exactly the approved `text`; a post with
+  `thread` must carry every item in `metadata.<platform>.thread` (text first, then each item, exactly), one without may not
+  thread; no repost/quote; a first comment equals `first_comment`, a link attachment's url equals `link`; every asset url and
+  thumbnail is pinned to a commit (`raw.githubusercontent.com/<o>/<r>/<sha>/…` or `cdn.jsdelivr.net/gh/<o>/<r>@<sha>/…`) and
+  its downloaded bytes have the sha256 of one of the approved files; image alt text equals `alt`, document title `title`; an
+  `image` or `document` format needs assets.
+- `edit_post`: only a post id the gate recorded from an approved `create_post`, and only with the approved content (fields
+  left out are kept by Buffer and pass).
+- Gmail: an email batch is a post folder whose `post.json` has `emails` (each `{to, cc, bcc, subject, body, html, draft_id,
+  reply_to, reply_all, forward, thread_id}`) and channel `email`. The operator approves all of it (Approve, yes, send all) or
+  some, by replying `send 1, 3` / `hold 2` to the card or typing `approve <id> 1,3` (recorded as `items`). `send_message` with
+  a `draftId` must be an approved item's `draft_id`; without one, to/cc/bcc (any order and case), subject, body and html must
+  equal an approved item; `reply` and `forward` must target its `reply_to` / `forward` message with its body; attachments only
+  inside a draft. `update_draft` of a draft in a pending or approved request is refused, so an approved draft cannot change
+  (the gate cannot read Gmail: that the draft holds what the card shows rests on the brain's `draft_id`).
+
+Post reports the call that went out: its result id is recorded in the approval's `done` (`buffer:<channel>=<post id>`,
+`email:<n>=<message id>`) and the approval becomes `published` once every channel or approved email is out, so the same
+approval goes out once per channel or email. Two identical calls in flight at once can both pass; a restart between pre and
+post forgets that one call. Every verdict is logged with the reason.
 
 ### Mini-PC setup for operator jobs (see also Operator machine checklist)
 

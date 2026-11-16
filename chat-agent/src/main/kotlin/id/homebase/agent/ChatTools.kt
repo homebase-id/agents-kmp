@@ -17,7 +17,11 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.header
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
 import io.ktor.util.AttributeKey
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
@@ -30,7 +34,9 @@ import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -115,6 +121,16 @@ class ChatToolServer(private val log: (String) -> Unit = {}, private val now: ()
                 }
             }
             mcpStatelessStreamableHttp(path = "/mcp") { serverFor(call.attributes[LEASE_KEY]) }
+            // the publish gate hook (scripts/publish-gate.sh) checks Buffer and Gmail calls here with the run's own token
+            routing {
+                post("/gate/{event}") {
+                    val run = call.attributes[LEASE_KEY]
+                    val body = call.receiveText()
+                    val answer = if (run.revoked || now() >= run.deadline) "deny this run has ended"
+                    else withContext(Dispatchers.IO) { publishGateAnswer(run.backend.approvals, call.parameters["event"], body) }
+                    call.respondText(answer)
+                }
+            }
         }
         server.start(wait = false)
         port = runBlocking { server.engine.resolvedConnectors().first().port }

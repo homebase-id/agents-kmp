@@ -6,8 +6,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.security.MessageDigest
-import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.uuid.Uuid
 import kotlinx.serialization.json.Json
@@ -26,18 +24,16 @@ import kotlinx.serialization.json.put
 
 const val POST_FILE = "post.json"
 const val POSTS_DIR = "posts"
-const val PUBLISH_TIMEOUT_MS = 10 * 60_000L
 const val MAX_POST_BYTES = 100L * 1024 * 1024
 private const val MAX_APPROVALS = 500
-private const val KEPT_OUTPUT_CODEPOINTS = 4000
 private val APPROVAL_ID = Regex("[0-9a-f]{6}")
 private val SLIDE_FILE = Regex("slide-\\d+\\.(png|jpe?g)", RegexOption.IGNORE_CASE)
 private val PDF_FILE = Regex(".+\\.pdf", RegexOption.IGNORE_CASE)
 private const val MAX_LISTED_FILES = 40
 // post.json fields that change what gets published. Adding a name never changes the hash of a post that lacks the field,
 // so older requests keep matching; one that has it re-hashes differently and needs a new request (approve refuses, fail closed).
-private val HASHED_FIELDS = setOf("text", "channels", "title", "alt", "slides", "format", "link", "first_comment")
-val APPROVAL_TOOL_NAMES = setOf("request_approval", "publish_post")
+private val HASHED_FIELDS = setOf("text", "channels", "title", "alt", "slides", "format", "link", "first_comment", "thread", "emails")
+val APPROVAL_TOOL_NAMES = setOf("request_approval")
 
 // a standing "always allow" for one channel in one conversation; only the operator command path creates one
 data class Grant(val conversation: String, val channel: String, val grantedBy: String, val grantedAt: Long)
@@ -48,7 +44,12 @@ fun normalizeChannel(channel: String): String = channel.trim().lowercase().let {
 // a post that names no channels goes to the agent's own default destination: its grants use this key
 const val DEFAULT_CHANNEL = "default"
 
-fun postChannels(post: JsonObject): List<String> =
+// an email batch's one channel: grants for it are the operator's "approve always" for outreach emails
+const val EMAIL_CHANNEL = "email"
+
+fun postEmails(post: JsonObject): List<JsonObject>? = (post["emails"] as? JsonArray)?.map { it as? JsonObject ?: throw IllegalArgumentException("each entry in emails must be an object") }
+
+fun postChannels(post: JsonObject): List<String> = if (post["emails"] != null) listOf(EMAIL_CHANNEL) else
     ((post["channels"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: listOfNotNull((post["channels"] as? JsonPrimitive)?.contentOrNull))
         .map(::normalizeChannel).filter { it.isNotEmpty() }.distinct().ifEmpty { listOf(DEFAULT_CHANNEL) }
 
@@ -64,6 +65,9 @@ fun field(post: JsonObject, k: String): String? = when (val v = post[k]) {
 
 // a cheap count of uncompressed page objects; null when it finds none (object streams hide them)
 fun pdfPages(bytes: ByteArray): Int? = PDF_PAGE.findAll(String(bytes, Charsets.ISO_8859_1)).count().takeIf { it > 0 }
+
+// an email batch approved in part: these numbers, or (except) all but these
+data class ItemPick(val numbers: List<Int>, val except: Boolean = false)
 
 class Decision(val id: String, val approval: Approval?, val ok: Boolean, val text: String)
 
@@ -88,6 +92,10 @@ data class Approval(
     val channels: List<String> = emptyList(),
     // the request's other messages (slides, PDFs, the text request): a reply to one of them, like one to the card, is about this approval
     val messages: List<String> = emptyList(),
+    // an email batch approved in part: the approved item numbers (1-based); null = every item
+    val items: List<Int>? = null,
+    // what the publish gate saw go out: "buffer:<channelId>=<postId>" and "email:<n>=<messageId>"
+    val done: List<String> = emptyList(),
 )
 
 fun canonicalJson(e: JsonElement): String = when (e) {
@@ -108,7 +116,7 @@ private fun postFiles(root: Path): List<Pair<String, Path>> {
     return out.sortedBy { it.first }
 }
 
-private fun readPostFiles(root: File): List<Pair<String, ByteArray>> {
+internal fun readPostFiles(root: File): List<Pair<String, ByteArray>> {
     var total = 0L
     return postFiles(root.toPath()).map { (name, path) ->
         val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes((MAX_POST_BYTES - total + 1).toInt()) }
@@ -118,7 +126,7 @@ private fun readPostFiles(root: File): List<Pair<String, ByteArray>> {
     }
 }
 
-private fun parsePost(bytes: ByteArray): JsonObject =
+internal fun parsePost(bytes: ByteArray): JsonObject =
     runCatching { Json.parseToJsonElement(bytes.decodeToString()).jsonObject }.getOrElse { throw IllegalArgumentException("$POST_FILE is not a JSON object") }
 
 // post.json fields the brain writes after approval (approved_by, buffer, ...) stay out of the hash
@@ -137,7 +145,7 @@ fun postHash(files: List<Pair<String, ByteArray>>): String {
     return md.digest().joinToString("") { "%02x".format(it) }
 }
 
-private fun sha256Hex(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+internal fun sha256Hex(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 fun postHash(dir: File): String = postHash(readPostFiles(dir))
 
@@ -162,13 +170,6 @@ fun resolvePostDir(cwd: File, dir: String): File {
     return real.toFile()
 }
 
-// what is shown, hashed and published is this private copy, so a later write into the post dir cannot slip in
-private fun snapshot(files: List<Pair<String, ByteArray>>): File {
-    val dir = tempDir("post")
-    for ((name, bytes) in files) File(dir, name).apply { parentFile.mkdirs() }.writeBytes(bytes)
-    return dir
-}
-
 class ApprovalStore(private val file: File?, private val log: (String) -> Unit = {}, private val now: () -> Long = System::currentTimeMillis) {
     private val items = ArrayList<Approval>()
     private val grants = ArrayList<Grant>()
@@ -184,6 +185,7 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
                 o.getValue("requestedAt").jsonPrimitive.long, ApprovalStatus.valueOf(s("status").uppercase()),
                 opt("decidedBy"), o["decidedAt"]?.jsonPrimitive?.longOrNull, o["publishedAt"]?.jsonPrimitive?.longOrNull, opt("output"),
                 opt("card"), opt("label"), list("channels"), list("messages"),
+                (o["items"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }, list("done"),
             )
         }
         loadJsonRecords(grantsFile, "approval grants", now, log) { o ->
@@ -226,6 +228,7 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
                     put("requestedAt", a.requestedAt); put("status", a.status.name.lowercase()); put("decidedBy", opt(a.decidedBy)); put("decidedAt", opt(a.decidedAt))
                     put("publishedAt", opt(a.publishedAt)); put("output", opt(a.output)); put("card", opt(a.card)); put("label", opt(a.label))
                     put("channels", JsonArray(a.channels.map(::JsonPrimitive))); put("messages", JsonArray(a.messages.map(::JsonPrimitive)))
+                    put("items", a.items?.let { JsonArray(it.map(::JsonPrimitive)) } ?: JsonNull); put("done", JsonArray(a.done.map(::JsonPrimitive)))
                 }
             }).toString())
         }
@@ -266,6 +269,16 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
         return items[i]
     }
 
+    // records one channel or email as gone out; once [complete] says all went out the approval is published
+    @Synchronized fun markDone(id: String, entry: String, complete: (Approval) -> Boolean): Approval? {
+        val i = items.indexOfFirst { it.id == id && it.status == ApprovalStatus.APPROVED }
+        if (i < 0) return null
+        val next = items[i].copy(done = items[i].done + entry)
+        items[i] = if (complete(next)) next.copy(status = ApprovalStatus.PUBLISHED, publishedAt = now(), output = next.done.joinToString(" ")) else next
+        save()
+        return items[i]
+    }
+
     @Synchronized fun list(conversation: Uuid) = items.filter { it.conversation == conversation.toString() }
 
     @Synchronized fun pendingCount() = items.count { it.status == ApprovalStatus.PENDING }
@@ -275,14 +288,16 @@ class ApprovalGate(
     val store: ApprovalStore,
     private val cwd: File?,
     private val nickname: String,
-    private val publishCommand: String?,
+    // post channel name (x, linkedin, default) -> the Buffer channel id the publish gate lets an approved post go to
+    private val bufferChannels: Map<String, String> = emptyMap(),
     private val log: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
-    private val publishTimeoutMs: Long = PUBLISH_TIMEOUT_MS,
+    fetch: (String) -> ByteArray = ::fetchPinnedAsset,
 ) {
-    private val publishing = ConcurrentHashMap.newKeySet<String>()
+    val publishGate = PublishGate(this, bufferChannels, fetch, log, now)
 
-    fun banner() = "approvals: ${store.pendingCount()} pending, posts in ${cwd?.let { File(it, POSTS_DIR).path } ?: "(no operatorCwd, request_approval refuses)"}, publishCommand ${if (publishCommand != null) "set" else "unset (publish_post refuses)"}"
+    fun banner() = "approvals: ${store.pendingCount()} pending, posts in ${cwd?.let { File(it, POSTS_DIR).path } ?: "(no operatorCwd, request_approval refuses)"}, " +
+        "publish gate channels ${bufferChannels.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none (every Buffer post is refused)" }}"
 
     private fun name(a: Approval) = File(a.dir).name
 
@@ -322,7 +337,7 @@ class ApprovalGate(
             val by = "auto:" + channels.map { held.getValue(it).grantedBy }.distinct().joinToString(",")
             store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by, decidedAt = now()) }
             log("approval ${a.id} auto-approved by standing grant ($by) channels=${channels.joinToString(",")} dir=${a.dir} hash=$hash")
-            return ToolReply("approval ${a.id} (${title(a)}) is pre-approved: an operator has a standing approval for ${channels.joinToString(", ")} in this chat, so nothing was sent for review. Call publish_post with id ${a.id} now. Any change to the post after this needs a new request.")
+            return ToolReply("approval ${a.id} (${title(a)}) is pre-approved: an operator has a standing approval for ${channels.joinToString(", ")} in this chat, so nothing was sent for review. ${publishHow(post)} now. Any change to the post after this needs a new request.")
         }
         try {
             val messages = ArrayList<Uuid>()
@@ -343,7 +358,29 @@ class ApprovalGate(
             throw e
         }
         closeSuperseded(backend, scope.conversation, superseded, a.id)
-        return ToolReply("approval ${a.id} (${title(a)}) requested. An operator must press Approve on the request card, reply yes / no / always to it, or send '@$nickname approve ${a.id}' in this chat (several ids in one message and 'approve all' also work; 'approve all always' also gives a standing approval for the post's channels, so later posts there publish without asking; in a DM the @$nickname tag is optional). Only the operator's own command approves: you cannot, so when asked to stop asking, point them to 'approve all always'; once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
+        return ToolReply("approval ${a.id} (${title(a)}) requested. An operator must press Approve on the request card, reply yes / no / always to it, or send '@$nickname approve ${a.id}' in this chat (several ids in one message and 'approve all' also work; 'approve all always' also gives a standing approval for the post's channels, so later posts there publish without asking; in a DM the @$nickname tag is optional). Only the operator's own command approves: you cannot, so when asked to stop asking, point them to 'approve all always'; once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn; when woken, ${publishHow(post).replaceFirstChar { it.lowercaseChar() }}. Any change to the post after this needs a new request.")
+    }
+
+    private fun publishHow(post: JsonObject) =
+        if (post["emails"] != null) "Send the approved emails (Gmail send_message with the draftId, or exactly the approved to/subject/body); a hook checks every send against the approval, and an email batch approved in part sends only the approved numbers"
+        else "Publish it with Buffer create_post, once per channel, with exactly the approved text, thread and files; a hook checks every create_post and edit_post against the approval"
+
+    // what an operator reviews: the text, then each thread item and each email, numbered
+    fun reviewText(post: JsonObject): String? {
+        val emails = runCatching { postEmails(post) }.getOrNull()
+        if (emails != null) return emails.mapIndexed { i, e ->
+            fun f(k: String) = field(e, k)
+            listOfNotNull(
+                "${i + 1}. To: ${f("to") ?: "(none)"}", f("cc")?.let { "Cc: $it" }, f("bcc")?.let { "Bcc: $it" }, f("reply_to")?.let { "Reply to message $it" },
+                f("forward")?.let { "Forward message $it" }, "Subject: ${f("subject") ?: "(none)"}", f("draft_id")?.let { "Draft: $it" }, "", f("body") ?: "(no plain-text body)",
+                if (f("html") != null) "(also an HTML body)" else null,
+            ).joinToString("\n")
+        }.joinToString("\n\n").ifEmpty { "(no emails)" }
+        val text = field(post, "text")
+        val thread = approvedThread(post)?.drop(1).orEmpty()
+        if (thread.isEmpty()) return text
+        val n = thread.size + 1
+        return (listOf("1/$n ${text.orEmpty()}") + thread.mapIndexed { i, t -> "${i + 2}/$n $t" }).joinToString("\n\n")
     }
 
     private fun postLabel(post: JsonObject, dir: File) = (field(post, "title") ?: field(post, "topic"))?.oneLine(LABEL_CODEPOINTS) ?: humanizeSlug(dir.name)
@@ -367,7 +404,7 @@ class ApprovalGate(
         val images = slides.filter { it.bytes.size <= MAX_OUT_BYTES && decodeImage(it.bytes) != null }
         val hashed = files.filter { it.first != POST_FILE }
         val info = RequestCardInfo(
-            id = a.id, name = label(a), channels = postChannels(post), format = field(post, "format"), text = field(post, "text"),
+            id = a.id, name = label(a), channels = postChannels(post), format = field(post, "format"), text = reviewText(post),
             link = field(post, "link"), firstComment = field(post, "first_comment"), imageCount = images.size,
             documents = pdfs.map { (name, bytes) -> name + (pdfPages(bytes)?.let { ", $it page${if (it == 1) "" else "s"}" } ?: "") },
             files = hashed.map { (name, bytes) -> FileRow(name, formatSize(bytes.size.toLong()), sha256Hex(bytes).take(12), how(name, bytes, sentPdfs)) },
@@ -417,8 +454,8 @@ class ApprovalGate(
                 appendLine("- $name, ${formatSize(bytes.size.toLong())}, ${sha256Hex(bytes).take(12)}: ${how(name, bytes, sentPdfs)}")
             }
             if (hashed.size > MAX_LISTED_FILES) appendLine("- ... and ${hashed.size - MAX_LISTED_FILES} more")
-            appendLine("Text:")
-            appendLine(text("text") ?: "(none)")
+            appendLine(if (post["emails"] != null) "Emails (reply 'send 1, 3' to approve some, 'hold 2' to approve all but those):" else "Text:")
+            appendLine(reviewText(post) ?: "(none)")
             appendLine()
             append(commands(a))
         }
@@ -455,7 +492,7 @@ class ApprovalGate(
         return "revoked standing approval for ${gone.joinToString(", ") { it.channel }}"
     }
 
-    fun approve(conversation: Uuid, id: String, by: OdinId): Decision {
+    fun approve(conversation: Uuid, id: String, by: OdinId, pick: ItemPick? = null): Decision {
         val a = store.find(conversation, id) ?: return Decision(id, null, false, "no approval request $id in this conversation")
         fun no(text: String) = Decision(a.id, a, false, text)
         if (a.status != ApprovalStatus.PENDING) return no("${ref(a)} is ${a.status.name.lowercase()}, not pending")
@@ -464,10 +501,18 @@ class ApprovalGate(
             log("approval ${a.id} refused for $by: post changed since the request dir=${a.dir}")
             return no("${ref(a)} changed since it was requested, not approved; a new request is needed")
         }
-        val done = store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by.toString(), decidedAt = now()) }
+        val items = if (pick == null) null else {
+            val count = runCatching { postEmails(parsePost(File(a.dir, POST_FILE).readBytes()))?.size }.getOrNull()
+                ?: return no("${ref(a)} is not an email batch; item numbers only pick emails")
+            val bad = pick.numbers.filter { it !in 1..count }
+            if (bad.isNotEmpty()) return no("${ref(a)} has $count email${if (count == 1) "" else "s"}; no ${bad.joinToString(", ")}")
+            (if (pick.except) (1..count).filter { it !in pick.numbers } else pick.numbers.distinct().sorted())
+                .ifEmpty { return no("that leaves no email of ${ref(a)} to send; reject it instead") }
+        }
+        val done = store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by.toString(), decidedAt = now(), items = items) }
             ?: return no("${ref(a)} is no longer pending")
-        log("approval ${a.id} approved by $by requestedBy=${a.requestedBy} dir=${a.dir} hash=${a.hash}")
-        return Decision(a.id, done, true, "Approved: ${ref(a)}")
+        log("approval ${a.id} approved by $by requestedBy=${a.requestedBy} dir=${a.dir} hash=${a.hash}${items?.let { " items=${it.joinToString(",")}" }.orEmpty()}")
+        return Decision(a.id, done, true, "Approved: ${ref(a)}" + (items?.let { " (email${if (it.size == 1) "" else "s"} ${it.joinToString(", ")} only)" }.orEmpty()))
     }
 
     fun reject(conversation: Uuid, id: String, by: OdinId): Decision {
@@ -498,45 +543,6 @@ class ApprovalGate(
         fun row(a: Approval) = DecisionRow(rowLabel(a), statusChip(a), a.status != ApprovalStatus.REJECTED, listOfNotNull(a.decidedBy?.let { "by $it" }, "id ${a.id}").joinToString(" \u00b7 "))
         return approvalsListTree(standing, pending.takeLast(CARD_ROWS).map(::row), done.takeLast(RECENT_LISTED).reversed().map(::row))
     }
-
-    suspend fun publish(conversation: Uuid, id: String, by: String): ToolReply {
-        val command = publishCommand ?: return ToolReply("publishing not configured: set publishCommand in agent.conf", true)
-        val a = store.find(conversation, id) ?: return ToolReply("no approval request $id in this conversation", true)
-        when (a.status) {
-            ApprovalStatus.PUBLISHED -> return ToolReply("${a.id} was already published at ${Instant.ofEpochMilli(a.publishedAt ?: 0)}", true)
-            ApprovalStatus.PENDING -> return ToolReply("${a.id} is not approved yet; an operator must send '@$nickname approve ${a.id}' (or 'approve all', or 'approve all always' for a standing approval of these channels; you cannot approve)", true)
-            ApprovalStatus.REJECTED -> return ToolReply("${a.id} was rejected", true)
-            ApprovalStatus.APPROVED -> Unit
-        }
-        if (!publishing.add(a.id)) return ToolReply("${a.id} is already being published", true)
-        try {
-            val files = readPostFiles(File(a.dir))
-            if (postHash(files) != a.hash) {
-                log("approval ${a.id} publish refused: post changed since approval dir=${a.dir}")
-                return ToolReply("${a.id} changed since it was approved, not published; request a new approval", true)
-            }
-            val snap = snapshot(files)
-            try {
-                log("approval ${a.id} publishing by $by approvedBy=${a.decidedBy} requestedBy=${a.requestedBy} dir=${a.dir}")
-                val r = runShell(command.replace("{dir}", shellWord(snap.absolutePath)), emptyList(), mapOf("POST_DIR" to snap.absolutePath), publishTimeoutMs)
-                val output = (r.out.trim() + r.errTail.takeIf { it.isNotEmpty() }?.let { "\nstderr: $it" }.orEmpty()).trim()
-                if (r.timedOut || r.exit != 0) {
-                    val why = if (r.timedOut) "timed out after ${publishTimeoutMs / 1000}s" else "exit ${r.exit}"
-                    log("approval ${a.id} publish failed: $why")
-                    return ToolReply(capTextBytes("publish of ${ref(a)} failed ($why); it is still approved\n$output"), true)
-                }
-                store.transition(a.id, setOf(ApprovalStatus.APPROVED)) {
-                    it.copy(status = ApprovalStatus.PUBLISHED, publishedAt = now(), output = output.oneLineTail(KEPT_OUTPUT_CODEPOINTS))
-                }
-                log("approval ${a.id} published by $by approvedBy=${a.decidedBy}")
-                return ToolReply(capTextBytes("published ${ref(a)}\n$output"))
-            } finally {
-                snap.deleteRecursively()
-            }
-        } finally {
-            publishing.remove(a.id)
-        }
-    }
 }
 
 class ApprovalScope(val gate: ApprovalGate, val conversation: Uuid, val requester: String)
@@ -548,17 +554,8 @@ private suspend fun withApprovals(b: AgentBackend, block: suspend (ApprovalScope
 fun approvalTools(): List<ToolDef> = listOf(
     ToolDef(
         "request_approval",
-        "Ask the operators in this chat to approve a prepared post before it is published. dir is the post folder under $POSTS_DIR/ (post.json plus slide-NN.png, optionally PDFs). The chat-agent itself sends the slides, PDFs, a list of every file, the text and an approval id; nothing can be published until an operator approves that id. Any change to the folder afterwards needs a new request.",
+        "Ask the operators in this chat to approve a prepared post before it is published. dir is the post folder under $POSTS_DIR/ (post.json plus slide-NN.png, optionally PDFs). The chat-agent itself sends the slides, PDFs, a list of every file, the text (and each thread item) and an approval id; nothing can be published until an operator approves that id, and a hook refuses any Buffer create_post/edit_post or Gmail send that does not match an approved request. An outreach email batch is a folder whose post.json has emails: [{to, cc, bcc, subject, body, html, draft_id, reply_to, forward}], numbered on the card; the operator can approve some of them. Any change to the folder afterwards needs a new request.",
         buildJsonObject { put("dir", buildJsonObject { put("type", "string"); put("description", "Post folder, e.g. $POSTS_DIR/2026-11-05-launch") }) },
         listOf("dir"), stdio = false, write = true,
     ) { b, a -> withApprovals(b) { scope -> scope.gate.request(b, scope, stringArg(a, "dir") ?: "") } },
-    ToolDef(
-        "publish_post",
-        "Publish a post an operator has approved, by approval id. Runs the configured publish command once on exactly the approved files and returns its output.",
-        buildJsonObject { put("id", buildJsonObject { put("type", "string"); put("description", "Approval id") }) },
-        listOf("id"), stdio = false, write = true,
-    ) { b, a -> withApprovals(b) { scope ->
-        val id = stringArg(a, "id") ?: return@withApprovals ToolReply("id is empty", true)
-        scope.gate.publish(scope.conversation, id, scope.requester)
-    } },
 )

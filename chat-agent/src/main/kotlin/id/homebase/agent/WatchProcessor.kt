@@ -384,7 +384,8 @@ class WatchProcessor(
         }
         val always = command is OperatorCommand.Approve && command.always
         val ids = gate.ids(conversation, (command as? OperatorCommand.Approve)?.ids ?: (command as OperatorCommand.Reject).ids)
-        val decisions = ids.map { if (approve) gate.approve(conversation, it, by) else gate.reject(conversation, it, by) }
+        val pick = (command as? OperatorCommand.Approve)?.pick?.takeIf { ids.size == 1 }
+        val decisions = ids.map { if (approve) gate.approve(conversation, it, by, pick) else gate.reject(conversation, it, by) }
         val grants = if (always) decisions.filter { it.ok }.associateWith { gate.grantFor(conversation, it.id, by) } else emptyMap()
         val channels = grants.values.flatMap { it.orEmpty() }.distinct()
         val standing = channels.takeIf { it.isNotEmpty() }?.let { "standing approval for ${it.joinToString(", ")} in this conversation (revoke to stop)" }
@@ -476,7 +477,8 @@ class WatchProcessor(
         if (!runner.canRun(operator)) return log("$conversation approval follow-up skipped: $operator is over the daily job limit")
         val named = ids.joinToString(", ") { id -> approvals?.store?.find(conversation, id)?.let { "$id (${approvals.title(it)})" } ?: id }
         val text = "Operator $operator just approved $named. The approval is done (the chat-agent handled that command; do not repeat it). " +
-            "Carry on: do any remaining prep, call publish_post for each approved id, then reply once with the outcome."
+            "Carry on: do any remaining prep, publish each approved post with Buffer create_post (once per channel, exactly as approved) or send the approved emails (only the approved numbers of a batch), then reply once with the outcome. " +
+            "A hook checks every create_post, edit_post and Gmail send against the approval: if it refuses, do not work around it; fix the post or request approval again."
         val trigger = ChatMsg(Uuid.random(), conversation, msg.author, text, msg.userDate, sender = msg.sender)
         log("$conversation approval follow-up job for ${ids.joinToString(",")}")
         submitJob(runner, listOf(trigger), conversation, setOf(operator), announce = { safeReply(conversation, it) }) {}

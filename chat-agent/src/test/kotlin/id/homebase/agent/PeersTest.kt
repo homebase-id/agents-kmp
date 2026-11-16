@@ -198,7 +198,7 @@ class PeersTest {
     @Test
     fun peerApprovalTextIsJustTextAndApprovesNothing() = runBlocking<Unit> {
         val cwd = Files.createTempDirectory("peers-approve").toFile()
-        val gate = ApprovalGate(ApprovalStore(File(cwd, "approvals.json")), cwd, "agent", "true", {})
+        val gate = ApprovalGate(ApprovalStore(File(cwd, "approvals.json")), cwd, "agent", emptyMap(), {})
         File(cwd, "posts/a").mkdirs()
         File(cwd, "posts/a/$POST_FILE").writeText("""{"text":"Hi","channels":["linkedin"],"title":"A"}""")
         val r = Rig(approvals = gate)

@@ -419,7 +419,8 @@ sealed interface OperatorCommand {
     data object Schedules : OperatorCommand
     data class Unschedule(val id: String) : OperatorCommand
     data object Approvals : OperatorCommand
-    data class Approve(val ids: List<String>, val always: Boolean = false) : OperatorCommand // ["all"] = every pending request; always = also a standing grant for the posts' channels
+    // ["all"] = every pending request; always = also a standing grant for the posts' channels; pick = only some emails of one batch
+    data class Approve(val ids: List<String>, val always: Boolean = false, val pick: ItemPick? = null) : OperatorCommand
     data class Reject(val ids: List<String>) : OperatorCommand
     data class Revoke(val channel: String?) : OperatorCommand // null = every standing grant in this conversation
 }
@@ -427,6 +428,9 @@ sealed interface OperatorCommand {
 private fun decision(verb: String, words: List<String>): OperatorCommand {
     val always = verb == "approve" && words.size > 1 && words.last().equals("always", ignoreCase = true)
     val ids = (if (always) words.dropLast(1) else words).flatMap { it.split(',') }.filter { it.isNotEmpty() }.distinct()
+    // "approve <id> 1,3": one batch, some of its emails
+    val numbers = ids.drop(1).map { it.toIntOrNull() }
+    if (verb == "approve" && ids.size > 1 && numbers.all { it != null }) return OperatorCommand.Approve(ids.take(1), always, ItemPick(numbers.filterNotNull()))
     return if (verb == "approve") OperatorCommand.Approve(ids, always) else OperatorCommand.Reject(ids)
 }
 
@@ -444,7 +448,11 @@ fun parseUntaggedDecision(text: String, nickname: String? = null): OperatorComma
     }
 }
 
-private val REPLY_APPROVE = setOf("approve", "approved", "yes", "yep", "ok", "okay", "go", "ship it", "\uD83D\uDC4D")
+private val REPLY_APPROVE = setOf("approve", "approved", "yes", "yep", "ok", "okay", "go", "ship it", "send", "send all", "send them", "\uD83D\uDC4D")
+// "send 1, 3", "approve 1 and 3", "1, 3" / "hold 2", "skip 2 and 4": some emails of a batch
+private val REPLY_PICK = Regex("(?:(send|approve|ok|yes)\\s+)?(?:only\\s+)?(\\d+(?:\\s*(?:,|and|&|\\s)\\s*\\d+)*)")
+private val REPLY_HOLD = Regex("(?:hold|skip|not|except|all but|send all but|send all except)\\s+(\\d+(?:\\s*(?:,|and|&|\\s)\\s*\\d+)*)")
+private val NUMBER = Regex("\\d+")
 private val REPLY_ALWAYS = setOf("approve always", "always", "yes always")
 private val REPLY_REJECT = setOf("reject", "no", "nope", "discard", "drop", "\u274C")
 // skin tones and the emoji presentation selector, so every thumbs-up reads the same
@@ -458,6 +466,8 @@ fun parseReplyDecision(text: String, nickname: String?, id: String): OperatorCom
     if (nickname != null && words.size > 1 && words[0].removePrefix("@").trimEnd(',', ':') == nickname.lowercase()) words = words.drop(1)
     val joined = words.joinToString(" ").replace(TRAILING_PUNCTUATION, "")
     val phrase = joined.takeIf { it in REPLY_APPROVE || it in REPLY_REJECT } ?: joined.replace(TRAILING_NON_WORD, "")
+    REPLY_HOLD.matchEntire(joined)?.let { m -> return OperatorCommand.Approve(listOf(id), pick = ItemPick(NUMBER.findAll(m.groupValues[1]).map { it.value.toInt() }.toList(), except = true)) }
+    REPLY_PICK.matchEntire(joined)?.let { m -> return OperatorCommand.Approve(listOf(id), pick = ItemPick(NUMBER.findAll(m.groupValues[2]).map { it.value.toInt() }.toList())) }
     return when (phrase) {
         in REPLY_ALWAYS -> OperatorCommand.Approve(listOf(id), always = true)
         in REPLY_APPROVE -> OperatorCommand.Approve(listOf(id))

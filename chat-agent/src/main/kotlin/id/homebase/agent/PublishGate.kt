@@ -212,32 +212,30 @@ class PublishGate(
     }
 
     private fun email(conversation: Uuid, tool: String, input: JsonObject): GateVerdict {
-        if (input.arr("attachments")?.isNotEmpty() == true) return GateVerdict(false, "attachments can only go out inside an approved Gmail draft (send it by draftId)")
-        val draft = input.str("draftId").takeIf { tool == GMAIL_SEND }
+        if (input.arr("attachments")?.isNotEmpty() == true) return GateVerdict(false, "attachments are not sent by the agent; leave them to the operator")
+        // the chat-agent can't read Gmail, so a draft's content can't be checked: only the full approved to/subject/body goes out
+        if (present(input["draftId"])) return GateVerdict(false, "sending by draftId is not allowed (the draft's content can't be checked); send exactly the approved to/cc/subject/body instead")
         var first: String? = null
         for (c in approvedHere(conversation).mapNotNull { load(it).getOrNull() }) {
             val emails = postEmails(c.post) ?: continue
             val done = doneKeys(c.approval)
             for (n in approvedItems(c.approval, emails.size)) {
                 val e = emails.getOrNull(n - 1) ?: continue
-                val why = emailDiff(tool, e, input, draft) ?: run {
+                val why = emailDiff(tool, e, input) ?: run {
                     if ("email:$n" in done) return GateVerdict(false, "email $n of ${gate.ref(c.approval)} was already sent")
                     return allow(conversation, tool, input, c.approval, "email:$n", "email $n")
                 }
                 if (first == null && why.second) first = "email $n of ${gate.ref(c.approval)}: ${why.first}"
             }
         }
-        val pending = store.list(conversation).any { a -> a.status == ApprovalStatus.PENDING && draft != null && runCatching { postEmails(parsePost(File(a.dir, POST_FILE).readBytes())) }.getOrNull()?.any { it.str("draft_id") == draft } == true }
         return GateVerdict(false, when {
-            pending -> "draft $draft is in an approval request that is still pending; wait for the operator"
             first != null -> "this email does not match the approved $first. Send exactly what was approved, or request_approval again"
-            else -> "no approved email in this chat matches this ${tool.substringAfterLast("__")}${draft?.let { " (draft $it)" }.orEmpty()}. Put the emails in a batch folder, call request_approval and send only the numbers an operator approves; do not work around this"
+            else -> "no approved email in this chat matches this ${tool.substringAfterLast("__")}. Put the emails in a batch folder, call request_approval and send only the numbers an operator approves; do not work around this"
         })
     }
 
     // null = this call sends approved email [e]; else (what differs, whether this call is about [e] at all, for the reason shown)
-    private fun emailDiff(tool: String, e: JsonObject, input: JsonObject, draft: String?): Pair<String, Boolean>? {
-        if (draft != null) return if (e.str("draft_id") == draft) null else "a different draft" to false
+    private fun emailDiff(tool: String, e: JsonObject, input: JsonObject): Pair<String, Boolean>? {
         val target = when (tool) { GMAIL_REPLY -> "reply_to"; GMAIL_FORWARD -> "forward"; else -> null }
         if (target != null && input.str("messageId") != e.str(target)) return "not the approved message to ${if (target == "forward") "forward" else "reply to"}" to false
         if (target == null && (e.str("reply_to") != null || e.str("forward") != null)) return "the approved email is a reply or forward" to false

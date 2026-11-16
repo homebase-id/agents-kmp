@@ -362,7 +362,7 @@ class ApprovalGate(
     }
 
     private fun publishHow(post: JsonObject) =
-        if (post["emails"] != null) "Send the approved emails (Gmail send_message with the draftId, or exactly the approved to/subject/body); a hook checks every send against the approval, and an email batch approved in part sends only the approved numbers"
+        if (post["emails"] != null) "Send the approved emails (Gmail send_message with exactly the approved to/cc/subject/body, never by draftId); a hook checks every send against the approval, and an email batch approved in part sends only the approved numbers"
         else "Publish it with Buffer create_post, once per channel, with exactly the approved text, thread and files; a hook checks every create_post and edit_post against the approval"
 
     // what an operator reviews: the text, then each thread item and each email, numbered

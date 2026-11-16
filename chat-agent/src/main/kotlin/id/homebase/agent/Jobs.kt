@@ -314,23 +314,39 @@ sealed interface OperatorCommand {
     data object Schedules : OperatorCommand
     data class Unschedule(val id: String) : OperatorCommand
     data object Approvals : OperatorCommand
-    data class Approve(val ids: List<String>) : OperatorCommand // ["all"] = every pending request
+    data class Approve(val ids: List<String>, val always: Boolean = false) : OperatorCommand // ["all"] = every pending request; always = also a standing grant for the posts' channels
     data class Reject(val ids: List<String>) : OperatorCommand
+    data class Revoke(val channel: String?) : OperatorCommand // null = every standing grant in this conversation
+}
+
+private fun decision(verb: String, words: List<String>): OperatorCommand {
+    val always = verb == "approve" && words.size > 1 && words.last().equals("always", ignoreCase = true)
+    val ids = (if (always) words.dropLast(1) else words).flatMap { it.split(',') }.filter { it.isNotEmpty() }.distinct()
+    return if (verb == "approve") OperatorCommand.Approve(ids, always) else OperatorCommand.Reject(ids)
+}
+
+// "approve <ids|all> [always]" / "reject <ids|all>" / "revoke [channel]" without the @nickname tag; the caller decides whether the ids make it a command
+fun parseUntaggedDecision(text: String): OperatorCommand? {
+    val parts = text.trim().split(WHITESPACE)
+    val verb = parts[0].lowercase()
+    return when {
+        verb == "revoke" && parts.size <= 2 -> OperatorCommand.Revoke(parts.getOrNull(1))
+        parts.size > 1 && verb in setOf("approve", "reject") -> decision(verb, parts.drop(1))
+        else -> null
+    }
 }
 
 fun parseOperatorCommand(text: String, nickname: String): OperatorCommand? {
     val parts = text.trim().split(WHITESPACE)
     if (parts.size < 2 || !parts[0].equals("@$nickname", ignoreCase = true)) return null
     val verb = parts[1].lowercase()
-    if (parts.size > 2 && verb in setOf("approve", "reject")) {
-        val ids = parts.drop(2).flatMap { it.split(',') }.filter { it.isNotEmpty() }.distinct()
-        return if (verb == "approve") OperatorCommand.Approve(ids) else OperatorCommand.Reject(ids)
-    }
+    if (parts.size > 2 && verb in setOf("approve", "reject")) return decision(verb, parts.drop(2))
     if (parts.size > 3) return null
     if (parts.size == 3) {
         return when (verb) {
             "cancel" -> parts[2].toIntOrNull()?.let(OperatorCommand::Cancel)
             "unschedule" -> OperatorCommand.Unschedule(parts[2])
+            "revoke" -> OperatorCommand.Revoke(parts[2])
             else -> null
         }
     }
@@ -340,6 +356,7 @@ fun parseOperatorCommand(text: String, nickname: String): OperatorCommand? {
         "new" -> OperatorCommand.New
         "schedules" -> OperatorCommand.Schedules
         "approvals" -> OperatorCommand.Approvals
+        "revoke" -> OperatorCommand.Revoke(null)
         else -> null
     }
 }

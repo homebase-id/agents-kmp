@@ -35,6 +35,16 @@ private val SLIDE_FILE = Regex("slide-\\d+\\.(png|jpe?g)", RegexOption.IGNORE_CA
 private val HASHED_FIELDS = setOf("text", "channels", "title", "alt", "slides")
 val APPROVAL_TOOL_NAMES = setOf("request_approval", "publish_post")
 
+// a standing "always allow" for one channel in one conversation; only the operator command path creates one
+data class Grant(val conversation: String, val channel: String, val grantedBy: String, val grantedAt: Long)
+
+// case-insensitive, and x and twitter are one channel
+fun normalizeChannel(channel: String): String = channel.trim().lowercase().let { if (it == "twitter") "x" else it }
+
+fun postChannels(post: JsonObject): List<String> =
+    ((post["channels"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: listOfNotNull((post["channels"] as? JsonPrimitive)?.contentOrNull))
+        .map(::normalizeChannel).filter { it.isNotEmpty() }.distinct()
+
 enum class ApprovalStatus { PENDING, APPROVED, REJECTED, PUBLISHED }
 
 data class Approval(
@@ -130,6 +140,8 @@ private fun snapshot(files: List<Pair<String, ByteArray>>): File {
 
 class ApprovalStore(private val file: File?, private val log: (String) -> Unit = {}, private val now: () -> Long = System::currentTimeMillis) {
     private val items = ArrayList<Approval>()
+    private val grants = ArrayList<Grant>()
+    private val grantsFile = file?.let { File(it.absoluteFile.parentFile, it.nameWithoutExtension + "-grants.json") }
 
     init {
         loadJsonRecords(file, "approvals", now, log) { o ->
@@ -141,7 +153,35 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
                 opt("decidedBy"), o["decidedAt"]?.jsonPrimitive?.longOrNull, o["publishedAt"]?.jsonPrimitive?.longOrNull, opt("output"),
             )
         }
+        loadJsonRecords(grantsFile, "approval grants", now, log) { o ->
+            fun s(k: String) = o.getValue(k).jsonPrimitive.content
+            grants += Grant(Uuid.parse(s("conversation")).toString(), normalizeChannel(s("channel")).also { require(it.isNotEmpty()) }, s("grantedBy"), o.getValue("grantedAt").jsonPrimitive.long)
+        }
     }
+
+    private fun saveGrants() {
+        grantsFile?.let { f ->
+            atomicWrite(f, JsonArray(grants.map { g ->
+                buildJsonObject { put("conversation", g.conversation); put("channel", g.channel); put("grantedBy", g.grantedBy); put("grantedAt", g.grantedAt) }
+            }).toString())
+        }
+    }
+
+    @Synchronized fun grant(conversation: Uuid, channels: List<String>, by: String) {
+        val chans = channels.map(::normalizeChannel).toSet()
+        grants.removeAll { it.conversation == conversation.toString() && it.channel in chans }
+        chans.forEach { grants += Grant(conversation.toString(), it, by, now()) }
+        saveGrants()
+    }
+
+    // null = every grant in the conversation; returns what was removed
+    @Synchronized fun revoke(conversation: Uuid, channel: String?): List<Grant> {
+        val gone = grants.filter { it.conversation == conversation.toString() && (channel == null || it.channel == normalizeChannel(channel)) }
+        if (gone.isNotEmpty()) { grants.removeAll(gone.toSet()); saveGrants() }
+        return gone
+    }
+
+    @Synchronized fun grants(conversation: Uuid) = grants.filter { it.conversation == conversation.toString() }
 
     private fun save() {
         file?.let { f ->
@@ -215,6 +255,14 @@ class ApprovalGate(
         val (a, superseded) = store.request(scope.conversation, real.path, hash, scope.requester)
         superseded.forEach { log("approval ${it.id} superseded by ${a.id} dir=${it.dir}") }
         log("approval ${a.id} requested by ${scope.requester} in ${scope.conversation} dir=${a.dir} hash=$hash")
+        val channels = postChannels(post)
+        val held = store.grants(scope.conversation).associateBy { it.channel }
+        if (channels.isNotEmpty() && channels.all { it in held }) {
+            val by = "auto:" + channels.map { held.getValue(it).grantedBy }.distinct().joinToString(",")
+            store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by, decidedAt = now()) }
+            log("approval ${a.id} auto-approved by standing grant ($by) channels=${channels.joinToString(",")} dir=${a.dir} hash=$hash")
+            return ToolReply("approval ${a.id} is pre-approved: an operator has a standing approval for ${channels.joinToString(", ")} in this chat, so nothing was sent for review. Call publish_post with id ${a.id} now. Any change to the post after this needs a new request.")
+        }
         try {
             slides.chunked(MAX_OUT_FILES).forEachIndexed { i, chunk ->
                 val first = i * MAX_OUT_FILES + 1
@@ -253,6 +301,30 @@ class ApprovalGate(
             store.list(conversation).filter { it.status == ApprovalStatus.PENDING }.map { it.id }.ifEmpty { listOf("all") }
         else ids
 
+    // an untagged decision counts only if it names real requests here: "all" alone with something pending, or ids that all exist (any status)
+    fun isUntaggedTarget(conversation: Uuid, ids: List<String>): Boolean =
+        if (ids.singleOrNull()?.equals("all", ignoreCase = true) == true) store.list(conversation).any { it.status == ApprovalStatus.PENDING }
+        else ids.isNotEmpty() && ids.all { store.find(conversation, it) != null }
+
+    fun hasGrant(conversation: Uuid, channel: String) = store.grants(conversation).any { it.channel == normalizeChannel(channel) }
+
+    // only for an id approve() just approved: its post.json still matches the approved hash
+    fun grantFor(conversation: Uuid, id: String, by: OdinId): String {
+        val a = store.find(conversation, id) ?: return ""
+        val channels = runCatching { postChannels(parsePost(File(a.dir, POST_FILE).readBytes())) }.getOrDefault(emptyList())
+        if (channels.isEmpty()) return "; no channels in ${name(a)}, no standing approval recorded"
+        store.grant(conversation, channels, by.toString())
+        log("approval grant by $by in $conversation channels=${channels.joinToString(",")} from ${a.id}")
+        return "; standing approval for ${channels.joinToString(", ")} in this conversation (revoke to stop)"
+    }
+
+    fun revoke(conversation: Uuid, channel: String?, by: OdinId): String {
+        val gone = store.revoke(conversation, channel)
+        if (gone.isEmpty()) return if (channel == null) "no standing approvals in this conversation" else "no standing approval for ${normalizeChannel(channel)} in this conversation"
+        log("approval grants revoked by $by in $conversation channels=${gone.joinToString(",") { it.channel }}")
+        return "revoked standing approval for ${gone.joinToString(", ") { it.channel }}"
+    }
+
     fun approve(conversation: Uuid, id: String, by: OdinId): String {
         val a = store.find(conversation, id) ?: return "no approval request $id in this conversation"
         if (a.status != ApprovalStatus.PENDING) return "${a.id} is ${a.status.name.lowercase()}, not pending"
@@ -275,7 +347,11 @@ class ApprovalGate(
         return "rejected ${a.id} (${name(a)})"
     }
 
-    fun list(conversation: Uuid) = store.list(conversation).joinToString("\n", transform = ::describe).ifEmpty { "no approval requests in this conversation" }
+    fun list(conversation: Uuid): String {
+        val grants = store.grants(conversation).map { "standing approval: ${it.channel}, granted by ${it.grantedBy}" }
+        val requests = store.list(conversation).map(::describe).ifEmpty { listOf("no approval requests in this conversation") }
+        return (grants + requests).joinToString("\n")
+    }
 
     suspend fun publish(conversation: Uuid, id: String, by: String): ToolReply {
         val command = publishCommand ?: return ToolReply("publishing not configured: set publishCommand in agent.conf", true)

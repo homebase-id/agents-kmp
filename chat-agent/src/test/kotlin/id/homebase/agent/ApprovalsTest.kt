@@ -23,6 +23,7 @@ class ApprovalsTest {
     private val rando = OdinId("rando.example.com")
     private val room = Uuid.random()
     private val room2 = Uuid.random()
+    private val room3 = Uuid.random()
     private val scope = CoroutineScope(Dispatchers.Default)
 
     private class Backend(override val approvals: ApprovalScope?) : AgentBackend {
@@ -54,8 +55,8 @@ class ApprovalsTest {
             File(post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"]}""")
             File(post, "slide-01.png").writeBytes(byteArrayOf(1, 2, 3))
             File(post, "slide-02.png").writeBytes(byteArrayOf(4, 5, 6))
-            val allow = Allowlist(setOf(room, room2), null, Kind.BOT)
-            allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op, rando)), ConversationInfo(room2, "r2", listOf(self, op))))
+            val allow = Allowlist(setOf(room, room2, room3), null, Kind.BOT)
+            allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op, rando)), ConversationInfo(room2, "r2", listOf(self, op)), ConversationInfo(room3, "r3", listOf(self, rando))))
             harness = TestHarness(AgentConfig(allowlist = allow, operators = operators, operatorBrain = "x"), identity = self.toString(), approvals = gate, jobs = jobs)
         }
 
@@ -72,7 +73,12 @@ class ApprovalsTest {
         suspend fun say(sender: OdinId?, text: String, author: OdinId? = sender, conv: Uuid = room) =
             harness.handle(ChatMsg(Uuid.random(), conv, author, text, clock++, sender = sender))
 
-        fun status(id: String) = store.list(room).first { it.id == id }.status
+        fun status(id: String, conv: Uuid = room) = store.list(conv).first { it.id == id }.status
+
+        suspend fun requestIn(conv: Uuid): String {
+            assertFalse(tool("request_approval").run(backend(conv), buildJsonObject { put("dir", "posts/launch") }).isError)
+            return store.list(conv).last().id
+        }
     }
 
     private fun tool(name: String) = CHAT_TOOLS.first { it.name == name }
@@ -187,6 +193,150 @@ class ApprovalsTest {
         assertEquals("approval approve", r.say(op, "@quagmire approve $id", conv = room2))
         assertTrue(r.harness.replies.last().contains("no approval request"))
         assertEquals(ApprovalStatus.PENDING, r.status(id))
+    }
+
+    @Test
+    fun untaggedDecisionWorksInDmForRealIds() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.requestIn(room2)
+        assertEquals("approval approve", r.say(op, "Approve ${id.uppercase()}", conv = room2))
+        assertTrue(r.harness.replies.last().contains("approved $id"), r.harness.replies.last())
+        assertEquals(ApprovalStatus.APPROVED, r.status(id, room2))
+        assertEquals("approval reject", r.say(op, "reject $id", conv = room2))
+        assertEquals(ApprovalStatus.REJECTED, r.status(id, room2))
+        assertEquals(0, r.harness.brainRuns)
+    }
+
+    @Test
+    fun untaggedAllInDmNeedsSomethingPending() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.requestIn(room2)
+        assertEquals("approval approve", r.say(op, "approve all", conv = room2))
+        assertEquals(ApprovalStatus.APPROVED, r.status(id, room2))
+        assertNotEquals("approval approve", r.say(op, "approve all", conv = room2))
+        assertNotEquals("approval reject", r.say(op, "reject all", conv = room2))
+    }
+
+    @Test
+    fun untaggedChatIsNotACommand() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.requestIn(room2)
+        r.post.copyRecursively(File(r.cwd, "posts/other"))
+        val roomId = r.request(dir = "posts/other")
+        for (text in listOf("approve all of them", "approve $id please", "approve the caption", "reject that")) {
+            val result = r.say(op, text, conv = room2)
+            assertFalse(result.startsWith("approval"), "$text: $result")
+        }
+        assertEquals(ApprovalStatus.PENDING, r.status(id, room2))
+        // group room: the tag stays required, even for a real id
+        assertFalse(r.say(op, "approve $roomId").startsWith("approval"))
+        assertEquals(ApprovalStatus.PENDING, r.status(roomId))
+        // an id from another conversation does not make it a command
+        assertFalse(r.say(op, "approve $roomId", conv = room2).startsWith("approval"))
+    }
+
+    @Test
+    fun untaggedFromNonOperatorInDmIsRefused() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.requestIn(room3)
+        assertEquals("approval refused", r.say(rando, "approve $id", conv = room3))
+        assertTrue(r.harness.replies.last().contains("only an operator"))
+        assertEquals(ApprovalStatus.PENDING, r.status(id, room3))
+        assertEquals(0, r.harness.brainRuns)
+    }
+
+    private fun Rig.channels(vararg c: String) =
+        File(post, POST_FILE).writeText("""{"text":"Hello world","channels":[${c.joinToString(",") { "\"$it\"" }}],"title":"Launch","slides":["slide-01.png","slide-02.png"]}""")
+
+    @Test
+    fun approveAlwaysGrantsChannelsAndAutoApprovesTheNextRequest() = runBlocking<Unit> {
+        val r = Rig()
+        val first = r.request()
+        assertEquals("approval approve", r.say(op, "@quagmire approve $first always"))
+        assertTrue(r.harness.replies.last().contains("standing approval for linkedin, x"), r.harness.replies.last())
+        assertEquals(ApprovalStatus.APPROVED, r.status(first))
+        r.channels("LinkedIn", "Twitter")
+        val b = r.backend()
+        val reply = tool("request_approval").run(b, buildJsonObject { put("dir", "posts/launch") })
+        assertTrue(reply.text.contains("pre-approved") && reply.text.contains("publish_post"), reply.text)
+        assertTrue(b.texts.isEmpty() && b.files.isEmpty(), "no chat ping: ${b.texts}")
+        val second = r.store.list(room).last().id
+        assertEquals(ApprovalStatus.APPROVED, r.status(second))
+        assertEquals("auto:$op", r.store.find(room, second)!!.decidedBy)
+        assertFalse(r.publish(second).isError)
+        assertEquals(ApprovalStatus.PUBLISHED, r.status(second))
+        // scoped to the conversation it was granted in
+        assertEquals(ApprovalStatus.PENDING, r.requestIn(room2).let { r.status(it, room2) })
+        // survives a restart
+        assertEquals(setOf("linkedin", "x"), ApprovalStore(File(r.cwd, "approvals.json")).grants(room).map { it.channel }.toSet())
+        assertEquals("approval list", r.say(op, "@quagmire approvals"))
+        assertTrue(r.harness.replies.last().lines().first().contains("standing approval: "), r.harness.replies.last())
+    }
+
+    @Test
+    fun ungrantedChannelStaysPending() = runBlocking<Unit> {
+        val r = Rig()
+        r.say(op, "@quagmire approve ${r.request()} always")
+        r.channels("linkedin", "x", "instagram")
+        val b = r.backend()
+        val id = r.request(b)
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+        assertTrue(b.texts.single().contains("@quagmire approve $id"))
+    }
+
+    @Test
+    fun revokeStopsAutoApproval() = runBlocking<Unit> {
+        val r = Rig()
+        r.say(op, "@quagmire approve ${r.request()} always")
+        assertEquals("approval revoke", r.say(op, "@quagmire revoke X"))
+        assertTrue(r.harness.replies.last().contains("revoked standing approval for x"), r.harness.replies.last())
+        assertEquals(ApprovalStatus.PENDING, r.status(r.request()))
+        r.say(op, "@quagmire revoke")
+        assertTrue(r.store.grants(room).isEmpty())
+        assertTrue(ApprovalStore(File(r.cwd, "approvals.json")).grants(room).isEmpty())
+    }
+
+    @Test
+    fun untaggedAlwaysAndRevokeInDm() = runBlocking<Unit> {
+        val r = Rig()
+        val id = r.requestIn(room2)
+        assertEquals("approval approve", r.say(op, "approve $id always", conv = room2))
+        assertEquals(2, r.store.grants(room2).size)
+        assertFalse(r.say(op, "revoke instagram", conv = room2).startsWith("approval"))
+        assertFalse(r.say(op, "revoke my last message please", conv = room2).startsWith("approval"))
+        assertEquals("approval revoke", r.say(op, "revoke linkedin", conv = room2))
+        assertEquals(listOf("x"), r.store.grants(room2).map { it.channel })
+        // group: untagged revoke is just chat
+        assertFalse(r.say(op, "revoke").startsWith("approval"))
+    }
+
+    @Test
+    fun nonOperatorCannotGrantOrRevoke() = runBlocking<Unit> {
+        val r = Rig(operators = setOf(op, self))
+        val id = r.request()
+        assertEquals("approval refused", r.say(rando, "@quagmire approve $id always"))
+        r.say(self, "@quagmire approve $id always", author = op)
+        r.say(null, "@quagmire approve $id always", author = op)
+        assertTrue(r.store.grants(room).isEmpty())
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+        r.say(op, "@quagmire approve $id always")
+        assertEquals("approval refused", r.say(rando, "@quagmire revoke"))
+        assertEquals(2, r.store.grants(room).size)
+        val b = r.backend()
+        val next = r.request(b)
+        assertEquals(ApprovalStatus.APPROVED, r.status(next))
+        assertTrue(b.texts.isEmpty())
+    }
+
+    @Test
+    fun parsesAlwaysAndRevoke() {
+        assertEquals(OperatorCommand.Approve(listOf("abc123", "def456"), true), parseOperatorCommand("@quagmire approve abc123,def456 ALWAYS", "quagmire"))
+        assertEquals(OperatorCommand.Approve(listOf("all"), true), parseUntaggedDecision("approve all always"))
+        assertEquals(OperatorCommand.Approve(listOf("always")), parseUntaggedDecision("approve always"))
+        assertEquals(OperatorCommand.Revoke(null), parseOperatorCommand("@quagmire revoke", "quagmire"))
+        assertEquals(OperatorCommand.Revoke("x"), parseOperatorCommand("@quagmire revoke x", "quagmire"))
+        assertEquals(null, parseUntaggedDecision("revoke a b"))
+        assertEquals("x", normalizeChannel(" Twitter "))
     }
 
     @Test

@@ -689,12 +689,21 @@ chat-agent itself, not the brain, then sends the slides (4 per message) and a te
 approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces
 an older pending one. `@<nick> approvals` lists this conversation's requests. One message can decide several:
 `@<nick> approve <id> <id>` (commas work too) or `@<nick> approve all` (every pending request in this conversation); each id
-gets its own result line. `reject` takes the same forms.
+gets its own result line. `reject` takes the same forms. In a DM (the bot and one other member; not note-to-self) the tag can be dropped (`approve <id>`, `reject all`), but only when every id is an existing request in that DM, or `all` alone with something pending; anything else goes to the brain as normal chat.
 
 Only an operator (the server-set sender, as for `cancel`) can approve or reject, and only in the conversation the request was
 made in. The bot identity never can, so neither can anything the brain sends through the tools; a non-operator gets
 `only an operator can approve or reject posts`. For the `me` profile the owner shares the bot's identity, so another
 operator has to approve. These commands are handled in code and never reach the brain; when an approve newly approves at least one request (and jobs are enabled), the chat-agent then submits an operator job for the approving operator in that conversation, naming the approved ids and telling the brain to finish any prep, call `publish_post` for each, and reply once (job limits apply; reject never does).
+
+Standing approval ("always allow"): `approve <ids|all> always` (tagged, or untagged in a DM under the rules above) approves as
+usual and also records a grant for each channel in those posts' `post.json` `channels`, for that conversation, by that operator
+(same operator and bot-identity rules). Later, when `request_approval` is called in that conversation and every channel of the
+post has a grant, the gate approves it at once (`decidedBy` `auto:<granter>`, logged), sends nothing to the chat and tells the
+brain to call `publish_post`; the hash check at publish still applies. Any ungranted channel means the normal request. Channels
+compare case-insensitively and `twitter` is `x`. `revoke` drops every grant in the conversation, `revoke <channel>` one (untagged
+in a DM only as exactly `revoke` or `revoke <granted channel>`); `approvals` lists grants first. Grants persist in
+`approvals-grants.json` next to the approvals file and only come from this operator command, never from a brain tool.
 
 The approval is bound to a SHA-256 over every file in the dir (sorted by path) except `post.json`, plus the canonical JSON of
 `post.json`'s `text`, `channels`, `title`, `alt` and `slides`. Other `post.json` fields (`approved_by`, `buffer`, ...) do not

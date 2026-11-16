@@ -96,12 +96,12 @@ class WatchProcessor(
             if (isAwayCommand(msg)) { toggleAway(msg, results); continue }
             val skip = precheck(msg)
             if (skip != null) { finish(msg.id, skip, results); continue }
-            val command = parseOperatorCommand(msg.text, config.nickname)?.takeIf(::isEnabled)
+            val command = (parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg))?.takeIf(::isEnabled)
             if (command != null && trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
                 runOperatorCommand(msg, command, results)
                 continue
             }
-            if (command is OperatorCommand.Approve || command is OperatorCommand.Reject) {
+            if (command is OperatorCommand.Approve || command is OperatorCommand.Reject || command is OperatorCommand.Revoke) {
                 refuseDecision(msg, results)
                 continue
             }
@@ -208,7 +208,21 @@ class WatchProcessor(
         is OperatorCommand.Status, is OperatorCommand.Cancel -> jobs != null
         OperatorCommand.New -> jobs != null && sessions != null
         OperatorCommand.Schedules, is OperatorCommand.Unschedule -> schedules != null
-        OperatorCommand.Approvals, is OperatorCommand.Approve, is OperatorCommand.Reject -> approvals != null
+        OperatorCommand.Approvals, is OperatorCommand.Approve, is OperatorCommand.Reject, is OperatorCommand.Revoke -> approvals != null
+    }
+
+    // in a DM (bot + one other member, never note-to-self) "approve <ids|all> [always]", "reject ..." and "revoke [channel]" work without the tag, but only when they name real requests / grants
+    private fun untaggedDecision(msg: ChatMsg): OperatorCommand? {
+        val gate = approvals ?: return null
+        if (!allow.isDirect(msg.conversationId)) return null
+        val command = parseUntaggedDecision(msg.text) ?: return null
+        val ids = when (command) {
+            is OperatorCommand.Approve -> command.ids
+            is OperatorCommand.Reject -> command.ids
+            is OperatorCommand.Revoke -> return command.takeIf { command.channel == null || gate.hasGrant(msg.conversationId, command.channel) }
+            else -> return null
+        }
+        return command.takeIf { gate.isUntaggedTarget(msg.conversationId, ids) }
     }
 
     // the bot's own messages, the brain's tool sends included, have no sender or the bot's own: never a decision
@@ -245,13 +259,17 @@ class WatchProcessor(
                     approvals!!.let { a ->
                         a.ids(conversation, command.ids).map { id -> id to a.approve(conversation, id, by) }
                             .onEach { (id, r) -> if (r.startsWith("approved ")) approved += id.lowercase() }
-                            .joinToString("\n") { it.second }
+                            .joinToString("\n") { (id, r) -> r + if (command.always && r.startsWith("approved ")) a.grantFor(conversation, id, by) else "" }
                     }
                 } ?: "only an operator can approve posts",
             )
             is OperatorCommand.Reject -> "approval reject" to tagged(
                 config.replyPrefix,
                 decider(msg)?.let { by -> approvals!!.let { a -> a.ids(conversation, command.ids).joinToString("\n") { a.reject(conversation, it, by) } } } ?: "only an operator can reject posts",
+            )
+            is OperatorCommand.Revoke -> "approval revoke" to tagged(
+                config.replyPrefix,
+                decider(msg)?.let { by -> approvals!!.revoke(conversation, command.channel, by) } ?: "only an operator can revoke standing approvals",
             )
         }
         safeReply(conversation, text)

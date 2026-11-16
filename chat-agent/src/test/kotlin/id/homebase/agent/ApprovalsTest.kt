@@ -56,7 +56,8 @@ class ApprovalsTest {
         val edits = mutableListOf<Pair<ChatMsg, String>>()
         val edited = mutableListOf<AgentUiDescriptor>()
         override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = cards.map { it.first }
-        override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { texts += text; return Uuid.random() }
+        val replyTo = mutableListOf<id.homebase.chat.services.ReplyPreview?>()
+        override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { texts += text; this.replyTo += replyTo; return Uuid.random() }
         override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String): Uuid { this.files += files; return Uuid.random() }
         override suspend fun sendAgentUi(conversationId: Uuid, descriptor: AgentUiDescriptor, tree: ByteArray, images: List<OutFile>): Uuid {
             val msg = ChatMsg(Uuid.random(), conversationId, self, "", System.nanoTime(), dataType = ChatProtocol.ChatAgentUiMessageDataType,
@@ -104,6 +105,11 @@ class ApprovalsTest {
             return harness.handle(ChatMsg(Uuid.random(), card.conversationId, author, "", clock++, dataType = ChatProtocol.ChatAgentUiActionMessageDataType, sender = who,
                 rawContent = MessageContentParser.serialize(MessageContent.AgentUiAction(AgentUiActionDescriptor(target = card.id, rev = d.rev, actionId = action, label = action, values = emptyMap())))))
         }
+
+        // a message quoting [parent], as a chat client sends a reply
+        suspend fun reply(parent: Uuid, text: String, sender: OdinId? = op, conv: Uuid = room) =
+            harness.handle(ChatMsg(Uuid.random(), conv, sender, text, clock++, sender = sender,
+                rawContent = buildMessageContent(text, id.homebase.chat.services.ReplyPreview(parent, "bot", "card"))))
 
         fun backend(conversation: Uuid = room) = Backend(ApprovalScope(gate, conversation, op.toString()))
 
@@ -249,7 +255,7 @@ class ApprovalsTest {
         val r = Rig(jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""))
         val id = r.request()
         assertEquals("approval approve", r.say(op, "@agent approve $id"))
-        assertEquals("approved $id (launch)", r.harness.replies.first())
+        assertEquals("Approved: Launch \u00b7 LinkedIn, X ($id)", r.harness.replies.first())
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
         assertEquals(op.toString(), r.store.list(room).single().decidedBy)
         assertTrue(r.logs.any { it.contains("approval $id approved by $op") })
@@ -260,7 +266,7 @@ class ApprovalsTest {
         val prompt = r.harness.prompts.single()
         assertTrue(prompt.contains("just approved $id") && prompt.contains("publish_post"), prompt)
         r.say(op, "@agent approvals")
-        assertTrue(r.harness.replies.last().contains("$id approved launch"), r.harness.replies.last())
+        assertTrue(r.harness.replies.last().contains("Launch \u00b7 LinkedIn, X ($id): approved"), r.harness.replies.last())
         // nothing newly approved (already approved) or a reject: no job
         r.say(op, "@agent approve $id")
         r.say(op, "@agent reject $id")
@@ -279,7 +285,7 @@ class ApprovalsTest {
         assertTrue(r.harness.replies.last().contains("no approval request nope"), r.harness.replies.last())
         r.say(op, "@agent approve all")
         assertEquals(ApprovalStatus.APPROVED, r.status(c))
-        assertEquals("approved $c (three)", r.harness.replies.last())
+        assertEquals("Approved: Three \u00b7 LinkedIn ($c)", r.harness.replies.last())
         r.say(op, "@agent approve all")
         assertTrue(r.harness.replies.last().contains("no approval request all"), r.harness.replies.last())
         assertEquals(0, r.harness.brainRuns)
@@ -306,7 +312,7 @@ class ApprovalsTest {
         val r = Rig()
         val id = r.requestIn(room2)
         assertEquals("approval approve", r.say(op, "Approve ${id.uppercase()}", conv = room2))
-        assertTrue(r.harness.replies.last().contains("approved $id"), r.harness.replies.last())
+        assertTrue(r.harness.replies.last().contains("Approved: Launch \u00b7 LinkedIn, X ($id)"), r.harness.replies.last())
         assertEquals(ApprovalStatus.APPROVED, r.status(id, room2))
         assertEquals("approval reject", r.say(op, "reject $id", conv = room2))
         assertEquals(ApprovalStatus.REJECTED, r.status(id, room2))
@@ -583,7 +589,7 @@ class ApprovalsTest {
         val (_, tree, images) = b.cards.single()
         assertEquals(listOf("slide-01.png"), images.map { it.name })
         for (part in listOf(""""id":"approve.$id"""", """"id":"approve_always.$id"""", """"id":"reject.$id"""", """"style":"filled"""", """"style":"tonal"""", """"style":"destructive"""",
-            "Hello world", "\"LinkedIn\"", "\"X\"", "chat_web0", "slide-02.png", "requested by $op")) assertTrue(part in tree, "$part in $tree")
+            "Hello world", "\"LinkedIn\"", "\"X\"", "chat_web0", "slide-02.png", "Requested by $op \u00b7 id $id")) assertTrue(part in tree, "$part in $tree")
         assertFalse("Slides: " in tree)
         val fallback = b.fallback(0)
         assertTrue("@agent approve $id" in fallback && "@agent reject $id" in fallback && "Hello world" in fallback, fallback)
@@ -688,5 +694,83 @@ class ApprovalsTest {
         assertEquals("Agent ready sdk behaviours", humanizeSlug("2026-11-13-agent-ready-sdk-behaviours"))
         assertEquals(3, pdfPages("%PDF /Type /Pages /Type /Page x /Type/Page /Type /Page>>".toByteArray()))
         assertEquals(listOf("a".repeat(2000), "b"), chunkText("a".repeat(2000) + "\nb"))
+    }
+
+    @Test
+    fun replyWordsAreDecisions() {
+        fun p(t: String) = parseReplyDecision(t, "agent", "abc123")
+        for (t in listOf("yes", "Yes!", "approve", "approved", "yep", "OK", "okay.", "go", "Ship it 🚀", "ship  it", "👍", "👍🏽", "@agent yes", "agent, ok", "yes 👍"))
+            assertEquals(OperatorCommand.Approve(listOf("abc123")), p(t), t)
+        for (t in listOf("always", "Approve always", "yes always!", "@agent always"))
+            assertEquals(OperatorCommand.Approve(listOf("abc123"), always = true), p(t), t)
+        for (t in listOf("no", "Nope.", "reject", "discard", "drop", "❌", "@agent no"))
+            assertEquals(OperatorCommand.Reject(listOf("abc123")), p(t), t)
+        for (t in listOf("", "make the caption shorter", "yes but shorter", "no way", "ok?? and the title", "agent", "approve all"))
+            assertEquals(null, p(t), t)
+    }
+
+    @Test
+    fun replyToTheCardDecidesThroughTheCommandPathAndThreadsTheResult() = runBlocking<Unit> {
+        val r = Rig(jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""), withCards = true)
+        val (id, card) = r.requestCard()
+        // group room, no tag: a reply is enough
+        assertEquals("approval approve", r.reply(card.id, "yes!"))
+        assertEquals(ApprovalStatus.APPROVED, r.status(id))
+        assertEquals(op.toString(), r.store.find(room, id)!!.decidedBy)
+        assertTrue("Approved by $op" in r.cards.edits.single().second)
+        // the result is a text reply quoting the request card, named by the post
+        assertEquals("Approved: Launch \u00b7 LinkedIn, X ($id)", r.cards.texts.single())
+        assertEquals(card.id, r.cards.replyTo.single()!!.replyUniqueId)
+        assertEquals("Launch \u00b7 LinkedIn, X", r.cards.replyTo.single()!!.message)
+        assertEquals(1, r.cards.cards.size)
+        withTimeout(5_000) { while (r.harness.brainRuns == 0 || "pong" !in r.harness.replies) delay(20) }
+        assertTrue(r.harness.prompts.single().contains("just approved $id (Launch \u00b7 LinkedIn, X)"), r.harness.prompts.single())
+    }
+
+    @Test
+    fun replyAlwaysGrantsAndReplyNoRejectsAndSlideRepliesCount() = runBlocking<Unit> {
+        val r = Rig(withCards = true)
+        val (id, card) = r.requestCard()
+        assertEquals("approval approve", r.reply(card.id, "Always"))
+        assertEquals(setOf("linkedin", "x"), r.store.grants(room).map { it.channel }.toSet())
+        r.post.copyRecursively(File(r.cwd, "posts/other"))
+        File(r.cwd, "posts/other/$POST_FILE").writeText("""{"text":"Other","channels":["instagram"],"title":"Other"}""")
+        val (other, _) = r.requestCard("posts/other")
+        // a reply to the request's slides message counts too (recorded at request time)
+        val slides = r.store.find(room, other)!!.messages
+        assertEquals(1, slides.size)
+        assertEquals("approval reject", r.reply(Uuid.parse(slides.single()), "nope"))
+        assertEquals(ApprovalStatus.REJECTED, r.status(other))
+        assertEquals(0, r.harness.brainRuns)
+        assertEquals(ApprovalStatus.APPROVED, r.status(id))
+    }
+
+    @Test
+    fun otherRepliesToTheCardGoToTheBrainAndNonOperatorsAreRefused() = runBlocking<Unit> {
+        val r = Rig(operators = setOf(op, self), withCards = true)
+        val (id, card) = r.requestCard()
+        assertEquals("replied", r.reply(card.id, "make the caption shorter"))
+        assertEquals(1, r.harness.brainRuns)
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+        assertEquals("approval refused", r.reply(card.id, "yes", sender = rando))
+        assertTrue(r.harness.replies.last().contains("only an operator"))
+        assertEquals("skip: own message", r.reply(card.id, "yes", sender = self))
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+        // a "yes" that replies to something else is just chat
+        assertFalse(r.reply(Uuid.random(), "yes").startsWith("approval"))
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+    }
+
+    @Test
+    fun replyToTheTextRequestWorksInADm() = runBlocking<Unit> {
+        val r = Rig()
+        val b = r.backend(room2)
+        assertFalse(tool("request_approval").run(b, buildJsonObject { put("dir", "posts/launch") }).isError)
+        val a = r.store.list(room2).last()
+        assertEquals(2, a.messages.size)
+        assertEquals("approval approve", r.reply(Uuid.parse(a.messages.last()), "👍", conv = room2))
+        assertEquals(ApprovalStatus.APPROVED, r.status(a.id, room2))
+        assertTrue(r.harness.replies.last().startsWith("Approved: Launch"), r.harness.replies.last())
+        assertTrue(r.harness.prompts.isEmpty())
     }
 }

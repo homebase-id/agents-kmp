@@ -89,6 +89,13 @@ class AgentUiTest {
         assertEquals("refused: tree is invalid: node t0 (text) has no markdown; put the text in markdown", refusal("""{"id":"t0","type":"text"}"""))
         assertEquals("refused: tree is invalid: node b (button) has no label", refusal("""{"id":"b","type":"button","action":{"id":"go"}}"""))
         assertTrue(refusal("""{"id":"b","type":"button","label":"Go"}""").startsWith("refused: tree is invalid: node b (button) has no action"))
+        assertTrue(refusal("""{"id":"b","type":"button","label":"Go","copy":"x","action":{"id":"go"}}""").contains("has both copy and action"))
+        assertTrue(refusal("""{"id":"b","type":"button","label":"Go","copy":" "}""").contains("has an empty copy"))
+        assertTrue(refusal("""{"id":"b","type":"button","label":"Go","copy":"${"a".repeat(2001)}"}""").contains("copy is over 2000"))
+        assertTrue(fake.sent.isEmpty())
+        // label + copy, no action: a valid copy button
+        assertFalse(refusal("""{"id":"x","type":"button","label":"Copy id","copy":"abc123"}""").startsWith("refused"))
+        fake.sent.clear()
         assertEquals("refused: tree is invalid: node i (image) payloadKey chat_web2 is out of range; this card has no images", refusal("""{"id":"i","type":"image","payloadKey":"chat_web2","alt":"a"}"""))
         assertTrue(refusal("""{"id":"z","type":"banner"}""").startsWith("refused: tree is invalid: node z has unknown type \"banner\"; use one of card, row"))
         assertTrue(fake.sent.isEmpty())

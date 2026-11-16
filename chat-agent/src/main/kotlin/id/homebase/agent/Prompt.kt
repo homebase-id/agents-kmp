@@ -13,6 +13,9 @@ const val RESTARTED_PROMPT_LINE =
 
 const val PROGRESS_PROMPT_LINE =
     "If this task will clearly take more than about a minute (research, many files, long drafting), first send ONE short, specific line with send_message saying what you are doing and a rough ETA (e.g. \"Reading the Tauri PRs, draft in ~5 min\"), then do the work. For quick answers send nothing extra. Never send a generic \"on it\"."
+// operator tier with chat tools: names over ids, replies that thread, and reply-to-approve
+const val REFERENCE_PROMPT_LINE =
+    "Refer to posts and other items by their name (title or topic), never by an internal id alone. When you answer or follow up on one specific earlier message or card, pass its id as send_message's replyToId. Operators can decide an approval request by replying yes, no or always to its card."
 private val TIME_FORMAT = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneOffset.UTC)
 
 private fun ChatMsg.shown() = if (expanded) text else display.truncateToCodePoints(MESSAGE_CODEPOINTS)

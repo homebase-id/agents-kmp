@@ -417,6 +417,28 @@ fun parseUntaggedDecision(text: String, nickname: String? = null): OperatorComma
     }
 }
 
+private val REPLY_APPROVE = setOf("approve", "approved", "yes", "yep", "ok", "okay", "go", "ship it", "\uD83D\uDC4D")
+private val REPLY_ALWAYS = setOf("approve always", "always", "yes always")
+private val REPLY_REJECT = setOf("reject", "no", "nope", "discard", "drop", "\u274C")
+// skin tones and the emoji presentation selector, so every thumbs-up reads the same
+private val EMOJI_MODIFIERS = Regex("[\\x{1F3FB}-\\x{1F3FF}\\x{FE0F}]")
+private val TRAILING_PUNCTUATION = Regex("[\\p{Punct}\\s]+$")
+private val TRAILING_NON_WORD = Regex("[^\\p{L}\\p{N}]+$")
+
+// a reply to an approval request that is, as a whole, a decision on it: "yes", "@nick ok!", "ship it 🚀", "always", "no", "👍"
+fun parseReplyDecision(text: String, nickname: String?, id: String): OperatorCommand? {
+    var words = text.replace(EMOJI_MODIFIERS, "").trim().lowercase().split(WHITESPACE).filter { it.isNotEmpty() }
+    if (nickname != null && words.size > 1 && words[0].removePrefix("@").trimEnd(',', ':') == nickname.lowercase()) words = words.drop(1)
+    val joined = words.joinToString(" ").replace(TRAILING_PUNCTUATION, "")
+    val phrase = joined.takeIf { it in REPLY_APPROVE || it in REPLY_REJECT } ?: joined.replace(TRAILING_NON_WORD, "")
+    return when (phrase) {
+        in REPLY_ALWAYS -> OperatorCommand.Approve(listOf(id), always = true)
+        in REPLY_APPROVE -> OperatorCommand.Approve(listOf(id))
+        in REPLY_REJECT -> OperatorCommand.Reject(listOf(id))
+        else -> null
+    }
+}
+
 fun parseOperatorCommand(text: String, nickname: String): OperatorCommand? {
     val parts = text.trim().split(WHITESPACE)
     if (parts.size < 2 || !parts[0].equals("@$nickname", ignoreCase = true)) return null

@@ -40,6 +40,8 @@ private val NODE_TYPES = listOf(
 )
 
 /** Names the node and field behind the common tree mistakes, which the validator reports only as "nothing to show" or not at all; null when none is found. */
+private const val COPY_CODEPOINTS = 2000
+
 fun treeMistake(tree: ByteArray, imageKeys: Set<String>): String? {
     val root = runCatching { Json.parseToJsonElement(tree.decodeToString()) }.getOrNull() as? JsonObject ?: return null
     val nodes = root["nodes"] as? JsonArray ?: return null
@@ -56,9 +58,17 @@ fun treeMistake(tree: ByteArray, imageKeys: Set<String>): String? {
             }
             "button" -> {
                 if (str("label").isNullOrBlank()) return "$at has no label"
-                val action = node["action"] as? JsonObject
-                if ((action?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content.isNullOrBlank()) {
-                    return "$at has no action; give it \"action\":{\"id\":\"<action id>\"}"
+                // a copy button copies its text on the device and sends nothing back; it never also has an action
+                val copy = str("copy")
+                if ("copy" in node) {
+                    if (copy.isNullOrBlank()) return "$at has an empty copy; give it the text to copy"
+                    if (copy.codePointCount(0, copy.length) > COPY_CODEPOINTS) return "$at copy is over $COPY_CODEPOINTS characters"
+                    if ("action" in node) return "$at has both copy and action; a button does one: copy text on the device, or send an action"
+                } else {
+                    val action = node["action"] as? JsonObject
+                    if ((action?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content.isNullOrBlank()) {
+                        return "$at has no action; give it \"action\":{\"id\":\"<action id>\"}, or \"copy\":\"<text>\" for a copy button"
+                    }
                 }
             }
             "image" -> {
@@ -208,7 +218,7 @@ suspend fun editUiCommand(profile: String, conversation: Uuid?, messageId: Strin
 
 private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <file.json> required")).readBytes()
 
-private const val AGENT_UI_RULES = "The tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. Rules: text uses `markdown` (never `text`, which is ignored); a button needs a `label` and an `action` with an `id`; an image's payloadKey must name one of the card's images; buttons take a `style` (filled, tonal, outlined, text, destructive): one filled primary action per card, tonal or outlined secondaries, destructive for discard or delete, text for minor ones; a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused."
+private const val AGENT_UI_RULES = "The tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. Rules: text uses `markdown` (never `text`, which is ignored); a button needs a `label` and either an `action` with an `id` or `copy` (text up to 2000 characters the device copies, nothing is sent to you; never both); give ids, codes and links the owner may want to paste a copy button, e.g. {\"type\":\"button\",\"label\":\"Copy id\",\"copy\":\"<text>\"}; an image's payloadKey must name one of the card's images; buttons take a `style` (filled, tonal, outlined, text, destructive): one filled primary action per card, tonal or outlined secondaries, destructive for discard or delete, text for minor ones; a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused."
 
 fun agentUiTools(): List<ToolDef> = listOf(
     ToolDef(

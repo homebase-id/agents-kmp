@@ -138,7 +138,7 @@ fun requestCardTree(info: RequestCardInfo): ByteArray? {
             put("rows", JsonArray(info.files.map { f -> JsonArray(listOf(f.name, f.size, f.digest, f.how).map(::JsonPrimitive)) }))
         }
     }
-    top += t.text("${info.id} · requested by ${info.requestedBy}", style = "caption", tone = "secondary")
+    top += t.text("Requested by ${info.requestedBy} · id ${info.id}", style = "caption", tone = "secondary")
     top += t.parent("row", listOf(
         t.button("Approve", "filled", "$APPROVE_ACTION.${info.id}"),
         t.button("Approve always", "tonal", "$APPROVE_ALWAYS_ACTION.${info.id}"),
@@ -151,7 +151,7 @@ fun requestCardTree(info: RequestCardInfo): ByteArray? {
 fun resultCardTree(name: String, id: String, outcome: String, tone: String, detail: String?): ByteArray {
     val t = CardTree()
     val block = listOfNotNull(t.text(outcome, style = "label", tone = tone), detail?.let { t.text(it, style = "caption") })
-    return t.bytes(t.parent("card", listOf(t.text(name, style = "title"), t.parent("card", block) { put("tone", tone) }, t.text(id, style = "caption", tone = "secondary"))))
+    return t.bytes(t.parent("card", listOf(t.text(name, style = "title"), t.parent("card", block) { put("tone", tone) }, t.text("id $id", style = "caption", tone = "secondary"))))
 }
 
 class DecisionRow(val label: String, val status: String, val ok: Boolean, val reason: String?)

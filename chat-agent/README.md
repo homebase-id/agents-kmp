@@ -584,6 +584,8 @@ the card (id, title) and its `actionId` and `rev`, and puts the label and values
 Rejected without a run: the bot's own actions, actions on a message that is not this bot's card or is not in the recent
 history window, actions older than the card's `rev`, and a repeat of an earlier action by the same person with the same
 `rev`, `actionId` and values. After a terminal action (Approve, Discard) call `edit_ui` to take the buttons off.
+A button with `copy` (text up to 2000 characters) instead of an `action` is a copy button: the device copies the text and
+nothing comes back. A button has one or the other, never both; the tool rules suggest copy buttons for ids, codes and links.
 
 ### View-once media
 
@@ -757,6 +759,22 @@ presses are dropped as for any card. After a decision (pressed or typed) the req
 no buttons, and that is the only reply to a press; a superseded request's card says so. Other replies (`approve`, `reject`,
 `revoke`, `approvals`) are compact cards: a row per post with a status chip and the standing channels once; the list has
 Standing approvals, Pending and Recent. Without cards everything stays text.
+
+Reply to approve: an operator can also decide a request by replying to its card (or to its slides, PDF or text request
+message, whose ids are recorded in `approvals.json` `messages`) with a message that is, as a whole (trimmed, any case, an
+optional leading `@nick` or `nick`, trailing punctuation or emoji ignored), one of `approve`, `approved`, `yes`, `yep`, `ok`,
+`okay`, `go`, `ship it`, `👍` (approve); `approve always`, `always`, `yes always` (approve always); `reject`, `no`, `nope`,
+`discard`, `drop`, `❌` (reject). It runs the same path as `approve <id>` and a button press (server-set sender, operator
+only, bot identity refused, hash check, grants, card edit, wake-up job), in DMs and groups alike (no tag needed; a
+non-operator gets the same refusal). Any other reply to the card, e.g. "make the caption shorter", goes to the brain as
+an addressed message.
+
+Naming: everything the chat-agent says about a request leads with the post's name (`title`, else `topic`, else the
+humanized dir name) and its channel labels, e.g. `Approved: Launch · LinkedIn, X (3fa1c2)`; the id stays as secondary text
+for typed commands. A single typed or replied decision is answered as a reply quoting the request card (or text request),
+so it shows in that thread; several at once get the compact card. The brain's tool replies name the post too, and the
+operator prompt tells it to refer to items by name, use `send_message`'s `replyToId` when following up on one message, and
+that a yes / no / always reply decides an approval.
 
 The approval is bound to a SHA-256 over every file in the dir (sorted by path) except `post.json`, plus the canonical JSON of
 `post.json`'s `text`, `channels`, `title`, `alt`, `slides`, `format`, `link` and `first_comment`. Other `post.json` fields

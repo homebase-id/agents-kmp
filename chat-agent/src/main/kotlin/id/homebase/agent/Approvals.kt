@@ -84,6 +84,10 @@ data class Approval(
     // the request card's message id: only a button on that card can decide this approval
     val card: String? = null,
     val label: String? = null,
+    // the post's channels at request time, for naming it back to people
+    val channels: List<String> = emptyList(),
+    // the request's other messages (slides, PDFs, the text request): a reply to one of them, like one to the card, is about this approval
+    val messages: List<String> = emptyList(),
 )
 
 fun canonicalJson(e: JsonElement): String = when (e) {
@@ -174,11 +178,12 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
         loadJsonRecords(file, "approvals", now, log) { o ->
             fun s(k: String) = o.getValue(k).jsonPrimitive.content
             fun opt(k: String) = o[k]?.jsonPrimitive?.contentOrNull
+            fun list(k: String) = (o[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
             items += Approval(
                 s("id").also { require(APPROVAL_ID.matches(it)) }, Uuid.parse(s("conversation")).toString(), s("dir"), s("hash"), s("requestedBy"),
                 o.getValue("requestedAt").jsonPrimitive.long, ApprovalStatus.valueOf(s("status").uppercase()),
                 opt("decidedBy"), o["decidedAt"]?.jsonPrimitive?.longOrNull, o["publishedAt"]?.jsonPrimitive?.longOrNull, opt("output"),
-                opt("card"), opt("label"),
+                opt("card"), opt("label"), list("channels"), list("messages"),
             )
         }
         loadJsonRecords(grantsFile, "approval grants", now, log) { o ->
@@ -220,16 +225,17 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
                     put("id", a.id); put("conversation", a.conversation); put("dir", a.dir); put("hash", a.hash); put("requestedBy", a.requestedBy)
                     put("requestedAt", a.requestedAt); put("status", a.status.name.lowercase()); put("decidedBy", opt(a.decidedBy)); put("decidedAt", opt(a.decidedAt))
                     put("publishedAt", opt(a.publishedAt)); put("output", opt(a.output)); put("card", opt(a.card)); put("label", opt(a.label))
+                    put("channels", JsonArray(a.channels.map(::JsonPrimitive))); put("messages", JsonArray(a.messages.map(::JsonPrimitive)))
                 }
             }).toString())
         }
     }
 
-    @Synchronized fun request(conversation: Uuid, dir: String, hash: String, requestedBy: String, label: String? = null): Pair<Approval, List<Approval>> {
+    @Synchronized fun request(conversation: Uuid, dir: String, hash: String, requestedBy: String, label: String? = null, channels: List<String> = emptyList()): Pair<Approval, List<Approval>> {
         val superseded = items.filter { it.dir == dir && it.status == ApprovalStatus.PENDING }
         items.removeAll(superseded.toSet())
         val id = generateSequence { newToken(3) }.first { c -> items.none { it.id == c } }
-        val a = Approval(id, conversation.toString(), dir, hash, requestedBy, now(), label = label)
+        val a = Approval(id, conversation.toString(), dir, hash, requestedBy, now(), label = label, channels = channels)
         items += a
         while (items.size > MAX_APPROVALS) items.firstOrNull { it.status == ApprovalStatus.REJECTED || it.status == ApprovalStatus.PUBLISHED }?.let(items::remove) ?: break
         save()
@@ -238,9 +244,14 @@ class ApprovalStore(private val file: File?, private val log: (String) -> Unit =
 
     @Synchronized fun find(conversation: Uuid, id: String) = items.firstOrNull { it.id == id.lowercase() && it.conversation == conversation.toString() }
 
-    @Synchronized fun setCard(id: String, card: Uuid) {
+    @Synchronized fun setSent(id: String, card: Uuid?, messages: List<Uuid>) {
         val i = items.indexOfFirst { it.id == id }
-        if (i >= 0) { items[i] = items[i].copy(card = card.toString()); save() }
+        if (i >= 0) { items[i] = items[i].copy(card = card?.toString(), messages = messages.map { it.toString() }); save() }
+    }
+
+    // the approval whose request card or other request message [message] is
+    @Synchronized fun byMessage(conversation: Uuid, message: Uuid): Approval? = message.toString().let { m ->
+        items.lastOrNull { it.conversation == conversation.toString() && (it.card == m || m in it.messages) }
     }
 
     @Synchronized fun remove(id: String) {
@@ -277,8 +288,21 @@ class ApprovalGate(
 
     fun label(a: Approval) = a.label ?: humanizeSlug(name(a))
 
+    private fun channelsShown(a: Approval) = a.channels.takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::channelLabel)
+
+    // how people see a request: the post's name and its channels, e.g. "Launch · LinkedIn, X"
+    fun title(a: Approval) = listOfNotNull(label(a), channelsShown(a)).joinToString(" \u00b7 ")
+
+    // the name first, the id after it for typed commands
+    fun ref(a: Approval) = "${title(a)} (${a.id})"
+
+    // a card row: the name in bold, then the channels
+    fun rowLabel(a: Approval) = listOfNotNull("**${label(a)}**", channelsShown(a)).joinToString(" \u00b7 ")
+
     fun describe(a: Approval) =
-        "${a.id} ${a.status.name.lowercase()} ${name(a)}, requested by ${a.requestedBy}" + (a.decidedBy?.let { ", ${if (a.status == ApprovalStatus.REJECTED) "rejected" else "approved"} by $it" } ?: "")
+        "${ref(a)}: ${a.status.name.lowercase()}, requested by ${a.requestedBy}" + (a.decidedBy?.let { ", ${if (a.status == ApprovalStatus.REJECTED) "rejected" else "approved"} by $it" } ?: "")
+
+    fun replyTarget(conversation: Uuid, parent: Uuid) = store.byMessage(conversation, parent)
 
     suspend fun request(backend: AgentBackend, scope: ApprovalScope, dir: String): ToolReply {
         val base = cwd ?: return ToolReply("approvals need operatorCwd; posts live in <operatorCwd>/$POSTS_DIR", true)
@@ -289,7 +313,7 @@ class ApprovalGate(
         val slides = files.filter { SLIDE_FILE.matches(it.first) }.map { OutFile(File(it.first).name, it.second) }
         // every hashed file is either sent for review or listed with its size and digest: nothing approved goes unseen
         val pdfs = files.filter { PDF_FILE.matches(it.first) && it.second.isNotEmpty() && it.second.size <= MAX_OUT_BYTES }
-        val (a, superseded) = store.request(scope.conversation, real.path, hash, scope.requester, postLabel(post, real))
+        val (a, superseded) = store.request(scope.conversation, real.path, hash, scope.requester, postLabel(post, real), postChannels(post))
         superseded.forEach { log("approval ${it.id} superseded by ${a.id} dir=${it.dir}") }
         log("approval ${a.id} requested by ${scope.requester} in ${scope.conversation} dir=${a.dir} hash=$hash")
         val channels = postChannels(post)
@@ -298,27 +322,28 @@ class ApprovalGate(
             val by = "auto:" + channels.map { held.getValue(it).grantedBy }.distinct().joinToString(",")
             store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by, decidedAt = now()) }
             log("approval ${a.id} auto-approved by standing grant ($by) channels=${channels.joinToString(",")} dir=${a.dir} hash=$hash")
-            return ToolReply("approval ${a.id} is pre-approved: an operator has a standing approval for ${channels.joinToString(", ")} in this chat, so nothing was sent for review. Call publish_post with id ${a.id} now. Any change to the post after this needs a new request.")
+            return ToolReply("approval ${a.id} (${title(a)}) is pre-approved: an operator has a standing approval for ${channels.joinToString(", ")} in this chat, so nothing was sent for review. Call publish_post with id ${a.id} now. Any change to the post after this needs a new request.")
         }
         try {
+            val messages = ArrayList<Uuid>()
             slides.chunked(MAX_OUT_FILES).forEachIndexed { i, chunk ->
                 val first = i * MAX_OUT_FILES + 1
-                backend.sendFiles(scope.conversation, chunk, tagged(backend.sendPrefix, "${a.id}: slides $first-${first + chunk.size - 1} of ${slides.size}"))
+                messages += backend.sendFiles(scope.conversation, chunk, tagged(backend.sendPrefix, "${label(a)}: slides $first-${first + chunk.size - 1} of ${slides.size} (${a.id})"))
             }
             pdfs.forEachIndexed { i, (name, bytes) ->
-                backend.sendFiles(scope.conversation, listOf(OutFile(File(name).name, bytes)), tagged(backend.sendPrefix, "${a.id}: document ${i + 1} of ${pdfs.size}: $name"))
+                messages += backend.sendFiles(scope.conversation, listOf(OutFile(File(name).name, bytes)), tagged(backend.sendPrefix, "${label(a)}: document ${i + 1} of ${pdfs.size}: $name (${a.id})"))
             }
             val sent = pdfs.map { it.first }.toSet()
             val card = sendRequestCard(backend, scope.conversation, a, post, files, slides, pdfs)
-            if (card != null) store.setCard(a.id, card)
-            else backend.send(scope.conversation, tagged(backend.sendPrefix, approvalText(a, post, files, slides.size, sent)))
+            if (card == null) messages += backend.send(scope.conversation, tagged(backend.sendPrefix, approvalText(a, post, files, slides.size, sent)))
+            store.setSent(a.id, card, messages)
         } catch (e: Exception) {
             store.remove(a.id)
             log("approval ${a.id} dropped: the request could not be sent (${e.message})")
             throw e
         }
         closeSuperseded(backend, scope.conversation, superseded, a.id)
-        return ToolReply("approval ${a.id} requested. An operator must press Approve on the request card or send '@$nickname approve ${a.id}' in this chat (several ids in one message and 'approve all' also work; 'approve all always' also gives a standing approval for the post's channels, so later posts there publish without asking; in a DM the @$nickname tag is optional). Only the operator's own command approves: you cannot, so when asked to stop asking, point them to 'approve all always'; once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
+        return ToolReply("approval ${a.id} (${title(a)}) requested. An operator must press Approve on the request card, reply yes / no / always to it, or send '@$nickname approve ${a.id}' in this chat (several ids in one message and 'approve all' also work; 'approve all always' also gives a standing approval for the post's channels, so later posts there publish without asking; in a DM the @$nickname tag is optional). Only the operator's own command approves: you cannot, so when asked to stop asking, point them to 'approve all always'; once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
     }
 
     private fun postLabel(post: JsonObject, dir: File) = (field(post, "title") ?: field(post, "topic"))?.oneLine(LABEL_CODEPOINTS) ?: humanizeSlug(dir.name)
@@ -367,7 +392,7 @@ class ApprovalGate(
             val recent = backend.messages(conversation, LOOKUP_WINDOW)
             for ((a, card) in cards) {
                 val msg = recent.firstOrNull { it.id.toString() == card } ?: continue
-                editUi(backend, conversation, msg, resultCardTree(label(a), a.id, "Superseded by $by", "secondary", "A newer request replaced this one."), "${a.id} superseded by $by", null)
+                editUi(backend, conversation, msg, resultCardTree(title(a), a.id, "Superseded", "secondary", "A newer request replaced this one."), "${title(a)}: superseded by a newer request (${a.id}, replaced by $by)", null)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -379,7 +404,7 @@ class ApprovalGate(
     private fun approvalText(a: Approval, post: JsonObject, files: List<Pair<String, ByteArray>>, slides: Int, sentPdfs: Set<String>): String {
         fun text(k: String) = field(post, k)
         return buildString {
-            appendLine("Approval needed: ${a.id} (${name(a)}, requested by ${a.requestedBy})")
+            appendLine("Approval needed: ${title(a)} (requested by ${a.requestedBy}, id ${a.id})")
             appendLine("Channels: ${text("channels") ?: DEFAULT_CHANNEL}")
             text("title")?.let { appendLine("Title: $it") }
             text("format")?.let { appendLine("Format: $it") }
@@ -433,24 +458,24 @@ class ApprovalGate(
     fun approve(conversation: Uuid, id: String, by: OdinId): Decision {
         val a = store.find(conversation, id) ?: return Decision(id, null, false, "no approval request $id in this conversation")
         fun no(text: String) = Decision(a.id, a, false, text)
-        if (a.status != ApprovalStatus.PENDING) return no("${a.id} is ${a.status.name.lowercase()}, not pending")
-        val current = runCatching { postHash(File(a.dir)) }.getOrElse { return no("${a.id} cannot be checked (${it.message}); a new request is needed") }
+        if (a.status != ApprovalStatus.PENDING) return no("${ref(a)} is ${a.status.name.lowercase()}, not pending")
+        val current = runCatching { postHash(File(a.dir)) }.getOrElse { return no("${ref(a)} cannot be checked (${it.message}); a new request is needed") }
         if (current != a.hash) {
             log("approval ${a.id} refused for $by: post changed since the request dir=${a.dir}")
-            return no("${a.id} changed since it was requested, not approved; a new request is needed")
+            return no("${ref(a)} changed since it was requested, not approved; a new request is needed")
         }
         val done = store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by.toString(), decidedAt = now()) }
-            ?: return no("${a.id} is no longer pending")
+            ?: return no("${ref(a)} is no longer pending")
         log("approval ${a.id} approved by $by requestedBy=${a.requestedBy} dir=${a.dir} hash=${a.hash}")
-        return Decision(a.id, done, true, "approved ${a.id} (${name(a)})")
+        return Decision(a.id, done, true, "Approved: ${ref(a)}")
     }
 
     fun reject(conversation: Uuid, id: String, by: OdinId): Decision {
         val a = store.find(conversation, id) ?: return Decision(id, null, false, "no approval request $id in this conversation")
         val done = store.transition(a.id, setOf(ApprovalStatus.PENDING, ApprovalStatus.APPROVED)) { it.copy(status = ApprovalStatus.REJECTED, decidedBy = by.toString(), decidedAt = now()) }
-            ?: return Decision(a.id, a, false, "${a.id} is ${a.status.name.lowercase()}, cannot be rejected")
+            ?: return Decision(a.id, a, false, "${ref(a)} is ${a.status.name.lowercase()}, cannot be rejected")
         log("approval ${a.id} rejected by $by requestedBy=${a.requestedBy} dir=${a.dir}")
-        return Decision(a.id, done, true, "rejected ${a.id} (${name(a)})")
+        return Decision(a.id, done, true, "Rejected: ${ref(a)}")
     }
 
     // the approval a press on [card] decides, only when that card is the one request() sent for it
@@ -470,7 +495,7 @@ class ApprovalGate(
     fun listCard(conversation: Uuid): ByteArray {
         val standing = store.grants(conversation).groupBy { it.grantedBy }.map { (by, g) -> "${g.joinToString(", ") { channelLabel(it.channel) }} (granted by $by)" }
         val (pending, done) = store.list(conversation).partition { it.status == ApprovalStatus.PENDING }
-        fun row(a: Approval) = DecisionRow("**${label(a)}** \u00b7 ${a.id}", statusChip(a), a.status != ApprovalStatus.REJECTED, a.decidedBy?.let { "by $it" })
+        fun row(a: Approval) = DecisionRow(rowLabel(a), statusChip(a), a.status != ApprovalStatus.REJECTED, listOfNotNull(a.decidedBy?.let { "by $it" }, "id ${a.id}").joinToString(" \u00b7 "))
         return approvalsListTree(standing, pending.takeLast(CARD_ROWS).map(::row), done.takeLast(RECENT_LISTED).reversed().map(::row))
     }
 
@@ -498,13 +523,13 @@ class ApprovalGate(
                 if (r.timedOut || r.exit != 0) {
                     val why = if (r.timedOut) "timed out after ${publishTimeoutMs / 1000}s" else "exit ${r.exit}"
                     log("approval ${a.id} publish failed: $why")
-                    return ToolReply(capTextBytes("publish of ${a.id} failed ($why); it is still approved\n$output"), true)
+                    return ToolReply(capTextBytes("publish of ${ref(a)} failed ($why); it is still approved\n$output"), true)
                 }
                 store.transition(a.id, setOf(ApprovalStatus.APPROVED)) {
                     it.copy(status = ApprovalStatus.PUBLISHED, publishedAt = now(), output = output.oneLineTail(KEPT_OUTPUT_CODEPOINTS))
                 }
                 log("approval ${a.id} published by $by approvedBy=${a.decidedBy}")
-                return ToolReply(capTextBytes("published ${a.id}\n$output"))
+                return ToolReply(capTextBytes("published ${ref(a)}\n$output"))
             } finally {
                 snap.deleteRecursively()
             }

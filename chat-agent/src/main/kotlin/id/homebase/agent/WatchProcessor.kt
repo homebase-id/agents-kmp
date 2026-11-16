@@ -1,6 +1,7 @@
 package id.homebase.agent
 
 import id.homebase.api.common.OdinId
+import id.homebase.api.util.truncateToCodePoints
 import id.homebase.chat.services.ChatProtocol
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
@@ -109,7 +110,7 @@ class WatchProcessor(
             if (isAwayCommand(msg)) { toggleAway(msg, results); continue }
             val skip = precheck(msg)
             if (skip != null) { finish(msg.id, skip, results); continue }
-            val command = (if (isCardAction(msg)) presses[msg.id]?.command else parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg))?.takeIf(::isEnabled)
+            val command = (if (isCardAction(msg)) presses[msg.id]?.command else parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg) ?: replyDecision(msg))?.takeIf(::isEnabled)
             if (command != null && trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
                 runOperatorCommand(msg, command, results, presses[msg.id])
                 continue
@@ -285,6 +286,17 @@ class WatchProcessor(
         return command.takeIf { gate.isUntaggedTarget(msg.conversationId, ids) }
     }
 
+    // the approval request (card, slides, PDFs or request text) this message replies to
+    private fun repliedApproval(msg: ChatMsg): Approval? {
+        val gate = approvals ?: return null
+        if (isCardAction(msg)) return null
+        return replyParentId(msg.rawContent)?.let { gate.replyTarget(msg.conversationId, it) }
+    }
+
+    // a reply to an approval request that is only "yes" / "always" / "no" (and the like) decides that request; anything else goes to the brain
+    private fun replyDecision(msg: ChatMsg): OperatorCommand? =
+        repliedApproval(msg)?.let { parseReplyDecision(msg.text, config.nickname, it.id) }
+
     // the bot's own messages, the brain's tool sends included, have no sender or the bot's own: never a decision
     private fun decider(msg: ChatMsg): OdinId? = msg.sender?.takeIf { it != self }
 
@@ -370,17 +382,38 @@ class WatchProcessor(
                 else -> "Approved by $by" to "primary"
             }
             val detail = if (!d.ok) d.text else standingShown.takeIf { grants[d] != null }
-            val closed = closeCard(conversation, card, press, resultCardTree(gate.label(a), a.id, outcome, tone, detail), "${a.id}: $outcome" + (detail?.let { ". $it" } ?: ""))
+            val closed = closeCard(conversation, card, press, resultCardTree(gate.title(a), a.id, outcome, tone, detail), "${gate.title(a)}: $outcome" + (detail?.let { ". $it" } ?: "") + " (${a.id})")
             if (closed && press?.card?.id?.toString() == card) pressedClosed = true
         }
-        // a press whose card now shows the outcome needs no second message
-        if (!(pressedClosed && decisions.size == 1)) {
+        // a press whose card now shows the outcome needs no second message; one decision is answered as a reply to its request
+        val one = decisions.singleOrNull()?.approval
+        if (!(pressedClosed && decisions.size == 1) && !(one != null && replyToRequest(conversation, one, press, text))) {
             val rows = decisions.map { d ->
-                DecisionRow(d.approval?.let { "**${gate.label(it)}** \u00b7 ${it.id}" } ?: d.id, if (d.ok) gate.statusChip(d.approval!!) else "Refused", d.ok, d.text.takeIf { !d.ok })
+                DecisionRow(d.approval?.let(gate::rowLabel) ?: d.id, if (d.ok) gate.statusChip(d.approval!!) else "Refused", d.ok, if (d.ok) "id ${d.id}" else d.text)
             }
             replyCard(conversation, decisionCardTree(rows, standingShown), text)
         }
         return label to decisions.filter { approve && it.ok }.map { it.id.lowercase() }
+    }
+
+    // [text] sent as a reply quoting the request's card (or its text message), so the decision shows in that thread; false = not sent
+    private suspend fun replyToRequest(conversation: Uuid, a: Approval, press: CardPress?, text: String): Boolean {
+        val backend = cards ?: return false
+        val wanted = listOfNotNull(a.card) + a.messages.reversed()
+        return try {
+            val known = listOfNotNull(press?.card) + recent(conversation)
+            val parent = wanted.firstNotNullOfOrNull { id -> known.firstOrNull { it.id.toString() == id } } ?: return false
+            val quote = parent.toReplyPreview().let { p ->
+                if (parent.agentUiCard() != null || p.message.isBlank()) p.copy(message = approvals!!.title(a).truncateToCodePoints(REPLY_QUOTE_CODEPOINTS)) else p
+            }
+            backend.send(conversation, tagged(config.replyPrefix, text), quote)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("approval reply to the request not sent, sending it on its own: ${e.message}")
+            false
+        }
     }
 
     private suspend fun closeCard(conversation: Uuid, card: String, press: CardPress?, tree: ByteArray, fallback: String): Boolean {
@@ -419,7 +452,8 @@ class WatchProcessor(
         val conversation = msg.conversationId
         val operator = effectiveSender(msg).toString()
         if (!runner.canRun(operator)) return log("$conversation approval follow-up skipped: $operator is over the daily job limit")
-        val text = "Operator $operator just approved ${ids.joinToString(", ")}. The approval is done (the chat-agent handled that command; do not repeat it). " +
+        val named = ids.joinToString(", ") { id -> approvals?.store?.find(conversation, id)?.let { "$id (${approvals.title(it)})" } ?: id }
+        val text = "Operator $operator just approved $named. The approval is done (the chat-agent handled that command; do not repeat it). " +
             "Carry on: do any remaining prep, call publish_post for each approved id, then reply once with the outcome."
         val trigger = ChatMsg(Uuid.random(), conversation, msg.author, text, msg.userDate, sender = msg.sender)
         log("$conversation approval follow-up job for ${ids.joinToString(",")}")
@@ -493,6 +527,7 @@ class WatchProcessor(
         val head = listOfNotNull(
             header(conversation), handoff, NOTIFY_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && notifier != null },
             peersPromptLine(config.peers).takeIf { tier == Tier.OPERATOR && config.peers.isNotEmpty() && leaseFor != null && handoff == null },
+            REFERENCE_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && leaseFor != null },
             PROGRESS_PROMPT_LINE.takeIf { progress },
             RESTARTED_PROMPT_LINE.takeIf { restarted },
         ).joinToString("\n").ifEmpty { null }
@@ -651,7 +686,7 @@ class WatchProcessor(
 
     private fun cue(msg: ChatMsg) = cues.getOrPut(msg.id) {
         when {
-            isCardAction(msg) || mentioned(msg) -> Cue.ADDRESSED
+            isCardAction(msg) || mentioned(msg) || (!isOwn(msg) && repliedApproval(msg) != null) -> Cue.ADDRESSED
             config.bot && followUpOpen(msg) -> Cue.FOLLOWUP
             config.bot && msg.conversationId in config.listenRooms && !isBotNoise(msg) && !isChatter(msg.text) -> Cue.LISTEN
             else -> Cue.NONE

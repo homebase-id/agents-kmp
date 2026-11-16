@@ -32,6 +32,7 @@ class JobRunner(
         var startedAt = 0L
         var coroutine: kotlinx.coroutines.Job? = null
         var ackTimer: kotlinx.coroutines.Job? = null
+        var acked = false
     }
 
     private val lock = Any()
@@ -88,11 +89,14 @@ class JobRunner(
         job.ackTimer = scope.launch {
             delay(ackDelayMs)
             val late = synchronized(lock) {
+                // one holding message per conversation: a job there that already said so covers this one too
+                val covered = (listOfNotNull(running) + queue).any { it !== job && it.conversation == job.conversation && it.acked }
                 when {
+                    covered -> null
                     running === job -> ackText(null)
                     job in queue -> ackText(running?.id ?: queue.first().id.takeIf { it != job.id })
                     else -> null
-                }
+                }?.also { job.acked = true }
             }
             late?.let { announce(it) }
         }

@@ -199,6 +199,21 @@ class JobsTest {
         until("slow reply") { "slow" in texts }
     }
 
+    @Test
+    fun aQueuedJobDoesNotAckAgainInAConversationThatAlreadyGotOne() = runBlocking<Unit> {
+        val texts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 5), prefix = "", ackDelayMs = 200)
+        val gate = CompletableDeferred<Unit>()
+        runner.submit(dm, setOf("op"), { texts += it }, { texts += it }) { gate.await(); BrainOutcome.Output("first") }
+        until("first ack") { texts.isNotEmpty() }
+        runner.submit(dm, setOf("op"), { texts += it }, { texts += it }) { BrainOutcome.Output("second") }
+        delay(500)
+        assertEquals(1, texts.size, texts.toString())
+        gate.complete(Unit)
+        until("both replies") { "second" in texts }
+        assertTrue(texts.none { "finishing something else" in it }, texts.toString())
+    }
+
     private fun hooked(reports: MutableList<JobReport>, ackDelayMs: Long = 0) =
         JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 10), prefix = "", ackDelayMs = ackDelayMs, onFinished = { reports += it })
 

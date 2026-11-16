@@ -373,11 +373,6 @@ suspend fun toolNotifyOwner(backend: AgentBackend, args: kotlinx.serialization.j
     ToolReply("notified owner (${urgency.name.lowercase()}), message ${r.messageId.toString().take(ID_PREFIX)}$warning")
 }
 
-private fun prop(type: String, description: String) = buildJsonObject {
-    put("type", type)
-    put("description", description)
-}
-
 fun notifyTools(): List<ToolDef> = listOf(
     ToolDef(
         NOTIFY_TOOL,

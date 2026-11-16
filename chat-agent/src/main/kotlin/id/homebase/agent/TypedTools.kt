@@ -376,11 +376,6 @@ fun stageVoice(voice: OutVoice): StagedBundle {
     }
 }
 
-private fun prop(type: String, description: String) = buildJsonObject {
-    put("type", type)
-    put("description", description)
-}
-
 private fun listProp(description: String) = buildJsonObject {
     put("type", "array")
     put("description", description)

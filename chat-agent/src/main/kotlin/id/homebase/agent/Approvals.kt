@@ -268,7 +268,7 @@ class ApprovalGate(
         log("approval ${a.id} requested by ${scope.requester} in ${scope.conversation} dir=${a.dir} hash=$hash")
         val channels = postChannels(post)
         val held = store.grants(scope.conversation).associateBy { it.channel }
-        if (channels.isNotEmpty() && channels.all { it in held }) {
+        if (channels.all { it in held }) {
             val by = "auto:" + channels.map { held.getValue(it).grantedBy }.distinct().joinToString(",")
             store.transition(a.id, setOf(ApprovalStatus.PENDING)) { it.copy(status = ApprovalStatus.APPROVED, decidedBy = by, decidedAt = now()) }
             log("approval ${a.id} auto-approved by standing grant ($by) channels=${channels.joinToString(",")} dir=${a.dir} hash=$hash")
@@ -324,15 +324,17 @@ class ApprovalGate(
         }
     }
 
+    private fun isAll(ids: List<String>) = ids.singleOrNull()?.equals("all", ignoreCase = true) == true
+
     // "all" = every pending request in this conversation, as listed now; anything else is taken as typed
     fun ids(conversation: Uuid, ids: List<String>): List<String> =
-        if (ids.singleOrNull()?.equals("all", ignoreCase = true) == true)
+        if (isAll(ids))
             store.list(conversation).filter { it.status == ApprovalStatus.PENDING }.map { it.id }.ifEmpty { listOf("all") }
         else ids
 
     // an untagged decision counts only if it names real requests here: "all" alone with something pending, or ids that all exist (any status)
     fun isUntaggedTarget(conversation: Uuid, ids: List<String>): Boolean =
-        if (ids.singleOrNull()?.equals("all", ignoreCase = true) == true) store.list(conversation).any { it.status == ApprovalStatus.PENDING }
+        if (isAll(ids)) store.list(conversation).any { it.status == ApprovalStatus.PENDING }
         else ids.isNotEmpty() && ids.all { store.find(conversation, it) != null }
 
     fun hasGrant(conversation: Uuid, channel: String) = store.grants(conversation).any { it.channel == normalizeChannel(channel) }

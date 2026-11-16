@@ -398,9 +398,9 @@ class ApprovalsTest {
         assertEquals("approval revoke", r.say(op, "quagmire revoke", conv = room2))
         // still needs something real: no pending request, so it is just chat
         assertFalse(r.say(op, "quagmire approve all", conv = room2).startsWith("approval"))
-        assertEquals(OperatorCommand.Approve(listOf("all")), parseUntaggedDecision("steve: approve all", "steve"))
-        assertEquals(OperatorCommand.Revoke(null), parseUntaggedDecision("@Steve revoke", "steve"))
-        assertEquals(null, parseUntaggedDecision("steve approve all", "quagmire"))
+        assertEquals(OperatorCommand.Approve(listOf("all")), parseUntaggedDecision("ops: approve all", "ops"))
+        assertEquals(OperatorCommand.Revoke(null), parseUntaggedDecision("@Ops revoke", "ops"))
+        assertEquals(null, parseUntaggedDecision("ops approve all", "quagmire"))
     }
 
     @Test

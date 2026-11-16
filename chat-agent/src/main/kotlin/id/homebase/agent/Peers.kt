@@ -86,11 +86,6 @@ suspend fun toolTellPeer(backend: AgentBackend, args: JsonObject?): ToolReply = 
     link.tell(name, text)
 }
 
-private fun prop(type: String, description: String) = buildJsonObject {
-    put("type", type)
-    put("description", description)
-}
-
 fun peerTools(): List<ToolDef> = listOf(
     ToolDef(
         PEER_TOOL,

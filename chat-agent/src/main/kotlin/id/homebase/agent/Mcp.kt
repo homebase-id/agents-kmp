@@ -289,7 +289,7 @@ class ToolDef(
     val run: suspend (AgentBackend, JsonObject?) -> ToolReply,
 )
 
-private fun prop(type: String, description: String) = buildJsonObject {
+internal fun prop(type: String, description: String) = buildJsonObject {
     put("type", type)
     put("description", description)
 }

@@ -116,6 +116,8 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         }, log = ::log)
     }
     val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink) }
+    suspend fun runOperatorBrain(cmd: String, prompt: String, attachments: List<Attachment>, lease: ToolLease?, session: String?) =
+        runBrain(Brain(cmd), prompt, config.operatorTimeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
     val operatorBrain = config.operatorBrain
     val transcribeCommand = config.transcribe
@@ -168,13 +170,11 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         sessions = sessionStore,
         peerNotes = PeerBudget(dir, "peer-in"),
         scheduleBrain = config.scheduleBrain?.let { cmd ->
-            { prompt, attachments, lease, session ->
-                timings.time("brain") { runBrain(Brain(cmd), prompt, config.operatorTimeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session) }
-            }
+            { prompt, attachments, lease, session -> timings.time("brain") { runOperatorBrain(cmd, prompt, attachments, lease, session) } }
         },
         brain = { prompt, tier, attachments, lease, session ->
             timings.time("brain") {
-                if (tier == Tier.OPERATOR) runBrain(Brain(config.operatorBrain!!), prompt, config.operatorTimeoutMs, tier = tier, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
+                if (tier == Tier.OPERATOR) runOperatorBrain(config.operatorBrain!!, prompt, attachments, lease, session)
                 else runBrain(config.brain, prompt, attachments = attachments, lease = lease)
             }
         },

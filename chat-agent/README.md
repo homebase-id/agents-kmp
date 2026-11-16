@@ -723,7 +723,7 @@ a list of every file the approval covers (name, size, sha256 prefix, and whether
 on the machine), the approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces
 an older pending one. `@<nick> approvals` lists this conversation's requests. One message can decide several:
 `@<nick> approve <id> <id>` (commas work too) or `@<nick> approve all` (every pending request in this conversation); each id
-gets its own result line. `reject` takes the same forms. In a DM (the bot and one other member; not note-to-self) the tag can be dropped or written as the bare nickname (`approve <id>`, `reject all`, `steve approve all`, `Steve, revoke`), but only when every id is an existing request in that DM, or `all` alone with something pending; anything else goes to the brain as normal chat.
+gets its own result line. `reject` takes the same forms. In a DM (the bot and one other member; not note-to-self) the tag can be dropped or written as the bare nickname (`approve <id>`, `reject all`, `<nick> approve all`, `<Nick>, revoke`), but only when every id is an existing request in that DM, or `all` alone with something pending; anything else goes to the brain as normal chat.
 
 Only an operator (the server-set sender, as for `cancel`) can approve or reject, and only in the conversation the request was
 made in. The bot identity never can, so neither can anything the brain sends through the tools; a non-operator gets

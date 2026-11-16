@@ -80,6 +80,21 @@ class JobsTest {
     }
 
     @Test
+    fun ackIsSkippedWhileTheBotSpokeRecentlyAndSentAgainAfterSilence() = runBlocking<Unit> {
+        val r = rig { BrainOutcome.Output("done") }
+        r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, self, "earlier answer", ++r.n, sender = self)))
+        r.harness.now += ACK_QUIET_MS - 60_000
+        r.say(dm, op, "@quagmire next thing")
+        until("reply") { "done" in r.texts() }
+        assertTrue(r.texts().none { "On it" in it }, r.texts().toString())
+
+        r.harness.now += 2 * ACK_QUIET_MS
+        r.say(dm, op, "@quagmire after a while")
+        until("second reply") { r.texts().count { it == "done" } == 2 }
+        assertEquals("On it, I'll get back to you shortly.", r.texts().first { "On it" in it })
+    }
+
+    @Test
     fun queuedJobsRunInOrderOneAtATime() = runBlocking<Unit> {
         val gates = listOf(CompletableDeferred<Unit>(), CompletableDeferred<Unit>())
         val r = rig { p -> gates[r0(p)].await(); BrainOutcome.Output("out ${r0(p)}") }

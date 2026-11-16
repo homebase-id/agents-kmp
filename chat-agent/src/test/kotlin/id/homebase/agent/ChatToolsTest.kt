@@ -522,6 +522,27 @@ class ChatToolsTest {
     }
 
     @Test
+    fun chatJobPromptAsksForAProgressLineButScheduledJobPromptDoesNot() = runBlocking<Unit> {
+        val backend = fake()
+        val store = ScheduleStore(null, java.time.ZoneId.of("UTC")) { clock }
+        val config = AgentConfig(allowlist = Allowlist(setOf(self), setOf(owner)), operators = setOf(owner), operatorBrain = "x")
+        val h = TestHarness(
+            config, identity = "bot.example.com", jobs = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 10), prefix = ""), schedules = store,
+            brainFn = { _, _, _ -> BrainOutcome.Output("ok") }, leaseFor = { _, tier, _ -> lease(backend, tier) },
+        )
+        h.handleAll(listOf(trigger()))
+        withTimeout(5_000) { while (h.prompts.isEmpty()) delay(20) }
+        assertTrue(PROGRESS_PROMPT_LINE in h.prompts.single(), h.prompts.single())
+
+        store.create(self, owner.toString(), "every 30m", "post the standup")
+        clock += 31 * 60_000L
+        h.processor.fireDue()
+        withTimeout(5_000) { while (h.prompts.size < 2) delay(20) }
+        assertTrue("post the standup" in h.prompts[1], h.prompts[1])
+        assertFalse(PROGRESS_PROMPT_LINE in h.prompts[1], h.prompts[1])
+    }
+
+    @Test
     fun chatPlusWebPromptNamesBothToolKinds() {
         val both = lockedBrainCommand(setOf("chat", "search"))
         assertTrue("and web search/fetch" in both && "read and web tools return" in both)

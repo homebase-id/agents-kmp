@@ -7,7 +7,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-const val JOB_ACK_DELAY_MS = 60_000L
+const val JOB_ACK_DELAY_MS = 120_000L
+
+// the late ack is skipped when the bot posted in the conversation this recently: the owner can see it is engaged
+const val ACK_QUIET_MS = 5 * 60_000L
 
 enum class JobStatus { DONE, FAILED, CANCELLED }
 
@@ -49,6 +52,8 @@ class JobRunner(
         deliver: suspend (String) -> Unit,
         schedule: String? = null,
         join: ((List<ChatMsg>) -> Unit)? = null,
+        // the "On it" / "Got it" holding message; defaults to announce (refusals always go through announce)
+        holding: (suspend (String) -> Unit)? = null,
         work: suspend () -> BrainOutcome,
     ): String {
         val accepted = synchronized(lock) {
@@ -70,7 +75,7 @@ class JobRunner(
         }
         val (job, aheadId) = accepted
         val ack = ackText(aheadId)
-        postAck(job, ack, announce)
+        postAck(job, ack, holding ?: announce)
         log("$conversation job ${job.id} accepted")
         return ack
     }

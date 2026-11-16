@@ -31,6 +31,16 @@ class ConfigTest {
     }
 
     @Test
+    fun costCapAndScheduleCatchUpParse() {
+        assertEquals(null, parseConfig("", owner).dailyCostCap)
+        assertEquals(25.5, parseConfig("dailyCostCap=25.5", owner).dailyCostCap)
+        assertFailsWith<IllegalArgumentException> { parseConfig("dailyCostCap=lots", owner) }
+        assertEquals(3 * 3_600_000L, parseConfig("", owner).scheduleCatchUpMs)
+        assertEquals(0L, parseConfig("scheduleCatchUp=0", owner).scheduleCatchUpMs)
+        assertEquals(30 * 60_000L, parseConfig("scheduleCatchUp=30m", owner).scheduleCatchUpMs)
+    }
+
+    @Test
     fun operatorSettleMsDefaultsAndParses() {
         assertEquals(1_000L, parseConfig("", owner).operatorSettleMs)
         assertEquals(0L, parseConfig("operatorSettleMs=0", owner).operatorSettleMs)

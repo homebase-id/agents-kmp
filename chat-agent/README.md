@@ -117,9 +117,11 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | operatorSession | `auto` or `off`. Sessions are used only when `operatorBrain` contains `{session}`; `off` makes the placeholder expand to nothing | auto |
 | operatorSteer | `true` = chat jobs run the brain in claude stream-json mode with stdin held open, so operator messages sent while a job runs reach it mid-run (see Mid-run steering); needs a claude `operatorBrain` | false |
 | sessionWarm | how long after the last job a session counts as warm (`4m`, `55m`, `1h`). Unset = derived from the previous run's cache TTL (1h cache writes: 55m, else 4m) | derived |
-| sessionMaxTokens | start fresh once the last run's context reached this many tokens | 60000 |
+| sessionMaxTokens | start fresh once the last run's context reached this many tokens (the final model call's input+cache, not a cumulative total). Every tool call in a run re-reads the whole context, so a run's `cacheRead` is roughly ctx × tool calls; 400000 lets one chat job read millions of cache tokens. 80000-120000 suits chat | 60000 |
 | sessionMaxTurns | start fresh after this many jobs in one session | 30 |
 | timezone | IANA zone id (e.g. `Europe/Oslo`) used for schedule times; invalid is a startup error | system zone |
+| dailyCostCap | USD per day for operator jobs (chat + scheduled, summed from each run's `total_cost_usd`, persisted in `spend.txt`, resets at local midnight in `timezone`). Once reached, new chat jobs get `🤖 I've hit today's spend cap ($N), try again after midnight.` and scheduled jobs are skipped (logged, one owner notice per day); a running job is not stopped. `status` shows today's spend per lane. Unset = no cap | none |
+| scheduleCatchUp | at startup, a schedule slot missed (downtime, restart, `timezone` change) by at most this long, after the schedule was created and after its last run, fires once now; older misses are skipped. `0` skips all missed slots | 3h |
 | maxJobsPerDay | operator jobs per day PER OPERATOR (keyed by the server-set sender, persisted in `jobs.txt`; separate from `maxRunsPerDay`) | 20 |
 | operatorSettleMs | an operator job waits this long after its last trigger before it starts; more messages from the same operators in that conversation join the waiting job (one run, one reply, one job charge) and restart the wait. Milliseconds or a duration (`3s`); `0` starts at once | 1000 |
 | bot | true for a bot identity | false |
@@ -703,7 +705,7 @@ a resumed run does not resend them. Notes are never read from the locked tier.
 State (session id, last activity, context size, turns, notes) lives per conversation in `sessions.json` in the profile data
 dir and survives restarts. Sessions depend on the brain's working directory and OS user: changing `operatorCwd` or the user
 invalidates them, which the resume-failure retry handles. Operators can send `@<nick> new` (forget the session, keep the notes) and
-`@<nick> status` (adds session age, context tokens, turns and whether the next job resumes); neither runs the brain or
+`@<nick> status` (adds today's spend per lane, session age, context tokens, turns and whether the next job resumes); neither runs the brain or
 uses job budget. Each job logs `session=resumed|fresh reason=<warm|cold|big|turns|forced|none|resume-failed> in= cacheRead= cacheWrite= out= ctx= cost=`.
 
 Cost notes: a resumed warm session reads its history from the cache at a fraction of the input price; a cold or large one is
@@ -725,7 +727,10 @@ operator as creator, and confirms the id and next run time. `list_schedules` and
 - `once YYYY-MM-DD HH:MM` (must be in the future; removed after it fires)
 
 Caps: 10 schedules per conversation, prompt at most 2000 characters. Schedules live in `schedules.json` in the profile data dir
-and survive restarts; a fire missed while stopped runs once, then the schedule continues from the next future slot.
+and survive restarts. At startup, calendar slots are recomputed in the current `timezone`; the latest slot missed by at most
+`scheduleCatchUp` (default 3h) that is after the schedule's creation and after its last run fires once, then the schedule
+continues from the next future slot. Older misses are skipped (a missed `once` is removed), and a schedule created after a slot
+never counts it as missed. A `timezone` change counts the same way: a 10:30 slot that is 2.5h in the past in the new zone runs now.
 
 At fire time the agent runs an operator job in that conversation with "Scheduled task <id> created by <creator>: <prompt>", so it
 gets the same tools, session, reply prefix and rules as a typed request, and counts against the creator's daily job budget. It is

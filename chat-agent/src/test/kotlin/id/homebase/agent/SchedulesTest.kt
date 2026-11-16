@@ -94,8 +94,8 @@ class SchedulesTest {
         var clock = ms(at("2026-09-30T10:00:00+02:00"))
         val store = ScheduleStore(file, oslo) { clock }
         val s = store.create(room, op.toString(), "every 30m", "line1\nline2\t\"quoted\"")
-        val once = store.create(room, op.toString(), "once 2026-10-01 08:00", "later")
-        clock += 3 * 86_400_000L
+        val once = store.create(room, op.toString(), "once 2026-09-30 11:00", "later")
+        clock += 2 * 3_600_000L
         val reloaded = ScheduleStore(file, oslo) { clock }
         assertEquals(2, reloaded.activeCount())
         assertEquals("line1\nline2\t\"quoted\"", reloaded.list(room).first { it.id == s.id }.prompt)
@@ -106,6 +106,44 @@ class SchedulesTest {
         assertTrue(after.nextRun > clock && after.nextRun <= clock + 30 * 60_000L)
         assertEquals(clock, after.lastRun)
         assertEquals(1, ScheduleStore(file, oslo) { clock }.activeCount())
+        assertTrue(ScheduleStore(file, oslo) { clock }.due().isEmpty(), "a reload after the catch-up does not fire it again")
+    }
+
+    @Test
+    fun catchUpOnlyWithinGraceAndAfterCreation() {
+        val file = File.createTempFile("schedules", ".json")
+        var clock = ms(at("2026-10-05T08:00:00+02:00"))
+        val store = ScheduleStore(file, oslo) { clock }
+        val old = store.create(room, op.toString(), "daily 09:00", "missed 10h ago")
+        store.create(room, op.toString(), "once 2026-10-05 08:30", "once missed long ago")
+        clock = ms(at("2026-10-05T18:52:00+02:00"))
+        store.create(room, op.toString(), "every mon 09:00", "created after the slot")
+        store.create(room, op.toString(), "daily 17:00", "created after the slot")
+        val recent = store.create(room, op.toString(), "daily 18:55", "missed 5m ago")
+        clock = ms(at("2026-10-05T19:00:00+02:00"))
+        val reloaded = ScheduleStore(file, oslo) { clock }
+        assertEquals(listOf(recent.id), reloaded.due().map { it.id })
+        assertEquals(4, reloaded.list(room).size, "the long-missed once is dropped")
+        assertEquals(ms(at("2026-10-06T09:00:00+02:00")), reloaded.list(room).first { it.id == old.id }.nextRun)
+        assertTrue(ScheduleStore(file, oslo) { clock }.due().isEmpty())
+    }
+
+    @Test
+    fun timezoneChangeCatchesUpASlotThatMovedIntoThePast() {
+        val utc = ZoneId.of("UTC")
+        val kolkata = ZoneId.of("Asia/Kolkata")
+        val file = File.createTempFile("schedules", ".json")
+        var clock = ms(ZonedDateTime.parse("2026-10-05T00:00:00Z[UTC]"))
+        ScheduleStore(file, utc) { clock }.create(room, op.toString(), "daily 10:30", "standup")
+        clock = ms(ZonedDateTime.parse("2026-10-05T13:00:00+05:30[Asia/Kolkata]"))
+        assertTrue(ScheduleStore(file, kolkata, catchUpMs = 0) { clock }.due().isEmpty(), "scheduleCatchUp=0 skips it")
+        file.delete()
+        clock = ms(ZonedDateTime.parse("2026-10-05T00:00:00Z[UTC]"))
+        ScheduleStore(file, utc) { clock }.create(room, op.toString(), "daily 10:30", "standup")
+        clock = ms(ZonedDateTime.parse("2026-10-05T13:00:00+05:30[Asia/Kolkata]"))
+        val moved = ScheduleStore(file, kolkata) { clock }
+        assertEquals(1, moved.due().size, "10:30 IST was 2.5h ago and after creation")
+        assertEquals(ms(ZonedDateTime.parse("2026-10-06T10:30:00+05:30[Asia/Kolkata]")), moved.list(room).single().nextRun)
     }
 
     @Test
@@ -113,7 +151,7 @@ class SchedulesTest {
         val dir = tempDir("sched")
         val file = File(dir, "schedules.json").also { it.writeText("{not json") }
         val logs = mutableListOf<String>()
-        val store = ScheduleStore(file, oslo, { logs += it }, { 1_790_000_000_000L })
+        val store = ScheduleStore(file, oslo, log = { logs += it }, now = { 1_790_000_000_000L })
         assertEquals(0, store.activeCount())
         assertTrue(logs.single().startsWith("WARNING") && logs.single().contains("schedules.json"))
         assertEquals("{not json", File(dir, "schedules.json.corrupt-1790000000000").readText())

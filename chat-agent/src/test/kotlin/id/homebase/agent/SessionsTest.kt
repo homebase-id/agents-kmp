@@ -115,14 +115,14 @@ class SessionsTest {
 
     private fun usage(id: String, notes: String? = null, ctx: Long = 500) = SessionUsage(id, 1, 2, 3, 4, ctx, 0.01, true, notes)
 
-    private fun rig(file: File? = null, on: Boolean = true, schedules: ScheduleStore? = null, brainFn: suspend (String, Int) -> BrainOutcome): TestHarness {
+    private fun rig(file: File? = null, on: Boolean = true, schedules: ScheduleStore? = null, spend: SpendLedger? = null, brainFn: suspend (String, Int) -> BrainOutcome): TestHarness {
         val allow = Allowlist(setOf(room, room2), null, Kind.BOT)
         allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op, rando)), ConversationInfo(room2, "r2", listOf(self, op))))
         val config = AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x {session}")
         var calls = 0
         return TestHarness(
             config, identity = self.toString(),
-            jobs = JobRunner(scope, JobLedger(null, 50), prefix = ""),
+            jobs = JobRunner(scope, JobLedger(null, 50), prefix = "", spend = spend),
             sessions = if (on) SessionStore(file, now = { clock }) else null,
             schedules = schedules,
             brainFn = { p, t, _ -> if (t == Tier.OPERATOR) brainFn(p, calls++) else BrainOutcome.Output("pong") },
@@ -156,6 +156,31 @@ class SessionsTest {
         h.say(room, op, "@agent two", 3)
         // the scheduled run left the chat record alone: the chat job resumes sid-0 (1h cache), not the scheduled run's sid-1
         assertEquals("--output-format json --resume sid-0", h.flags[2])
+    }
+
+    @Test
+    fun spendIsSummedPerLaneAndTheCapRefusesNewJobsUntilMidnight() = runBlocking<Unit> {
+        val utc = java.time.ZoneId.of("UTC")
+        val file = File.createTempFile("spend", ".txt")
+        val schedules = ScheduleStore(null, utc) { clock }
+        val spend = SpendLedger(file, utc, 0.02) { clock }
+        val h = rig(schedules = schedules, spend = spend) { _, call -> BrainOutcome.Output("r$call", session = usage("sid-$call")) }
+        h.say(room, op, "@agent one", 2)
+        schedules.create(room, op.toString(), "every 30m", "report")
+        clock += 31 * min
+        h.processor.fireDue()
+        withTimeout(5_000) { while (h.sends.size < 3) delay(20) }
+        delay(50)
+        assertEquals("spend today: chat $0.01, scheduled $0.01 (cap $0.02)", SpendLedger(file, utc, 0.02) { clock }.summary(), "persisted across a restart")
+        h.say(room, op, "@agent two", 4)
+        assertEquals("I've hit today's spend cap ($0.02), try again after midnight.", h.replies.last())
+        clock += 31 * min
+        h.processor.fireDue()
+        assertTrue(h.logs.any { it.contains("skipped: today's spend cap is reached") })
+        h.say(room, op, "@agent status", 5)
+        assertTrue(h.replies.last().contains("spend today: chat $0.01, scheduled $0.01 (cap $0.02)"), h.replies.last())
+        clock += 24 * 60 * min
+        assertFalse(spend.capped(), "a new local day starts at zero")
     }
 
     @Test

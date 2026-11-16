@@ -86,6 +86,8 @@ class AgentConfig(
     val operatorContext: OperatorContext = OperatorContext.ALL,
     val operatorTimeoutMs: Long = DEFAULT_OPERATOR_TIMEOUT_MS,
     val maxJobsPerDay: Int = DEFAULT_MAX_JOBS_PER_DAY,
+    val dailyCostCap: Double? = null,
+    val scheduleCatchUpMs: Long = DEFAULT_SCHEDULE_CATCH_UP_MS,
     val operatorSettleMs: Long = DEFAULT_OPERATOR_SETTLE_MS,
     val operatorSession: Boolean = true,
     // chat jobs stream (claude stream-json, stdin held open) so operator messages sent mid-run reach the running brain
@@ -322,6 +324,10 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             parseDurationMs(it) ?: throw IllegalArgumentException("invalid operatorTimeout '$it': use e.g. 90s, 30m, 2h")
         } ?: DEFAULT_OPERATOR_TIMEOUT_MS,
         maxJobsPerDay = int("maxJobsPerDay", DEFAULT_MAX_JOBS_PER_DAY),
+        dailyCostCap = str("dailyCostCap")?.let { it.trim().toDoubleOrNull()?.takeIf { v -> v > 0 } ?: throw IllegalArgumentException("invalid dailyCostCap '$it': USD per day, e.g. 20") },
+        scheduleCatchUpMs = str("scheduleCatchUp")?.let {
+            if (it.trim() == "0") 0L else parseDurationMs(it) ?: throw IllegalArgumentException("invalid scheduleCatchUp '$it': use e.g. 3h, 30m, or 0 to skip missed slots")
+        } ?: DEFAULT_SCHEDULE_CATCH_UP_MS,
         operatorSettleMs = str("operatorSettleMs")?.let {
             it.trim().toLongOrNull()?.takeIf { ms -> ms >= 0 } ?: parseDurationMs(it) ?: throw IllegalArgumentException("invalid operatorSettleMs '$it': milliseconds (3000), a duration (3s), or 0 to disable")
         } ?: DEFAULT_OPERATOR_SETTLE_MS,

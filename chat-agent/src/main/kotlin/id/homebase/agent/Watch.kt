@@ -95,6 +95,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val jobs = config.operatorBrain?.let {
         JobRunner(
             background, JobLedger(File(dir, "jobs.txt"), config.maxJobsPerDay), ::log, prefix = config.replyPrefix, journal = File(dir, "jobs-pending.txt"), ackDelayMs = JOB_ACK_DELAY_MS, settleMs = config.operatorSettleMs,
+            spend = SpendLedger(File(dir, "spend.txt"), config.zone, config.dailyCostCap),
             onFinished = notifier?.let { n ->
                 { report ->
                     val owned = n.ownerConversation()
@@ -107,7 +108,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     }
     val fetcher = sessionFetcher(session)
     val toolServer = if (config.operatorBrain != null || config.lockedChat) ChatToolServer(::log).start() else null
-    val schedules = if (config.operatorBrain != null) ScheduleStore(File(dir, "schedules.json"), config.zone, log = ::log) else null
+    val schedules = if (config.operatorBrain != null) ScheduleStore(File(dir, "schedules.json"), config.zone, config.scheduleCatchUpMs, log = ::log) else null
     val approvals = if (config.operatorBrain != null) ApprovalGate(ApprovalStore(File(dir, "approvals.json"), ::log), config.operatorCwd?.let(::File), config.nickname, config.publishCommand, ::log) else null
     // tell_peer: the bot-to-bot 1:1 is the deterministic xor id, learned like any derived 1:1 and sent to through the normal path
     val peerLink = config.peers.takeIf { it.isNotEmpty() && config.operatorBrain != null }?.let { peers ->

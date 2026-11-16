@@ -497,6 +497,10 @@ class WatchProcessor(
                 !trust.isOperatorSender(creator, members, isNoteToSelf(conversation), conversation) -> log("schedule ${s.id} skipped: ${s.creator} is not operator-eligible here")
                 runner.busy(conversation, scheduled = true) -> log("schedule ${s.id} skipped: a scheduled job is still running in this conversation")
                 !runner.canRun(s.creator) -> log("schedule ${s.id} skipped: ${s.creator} is over the daily job limit")
+                runner.spend?.capped() == true -> {
+                    log("schedule ${s.id} skipped: today's spend cap is reached")
+                    if (runner.spend.notifyOnce()) notifier?.notify("Scheduled tasks are paused until midnight: today's spend cap (${usd(runner.spend.cap!!)}) is reached.", Urgency.INFO, "spend cap")
+                }
                 else -> {
                     val trigger = ChatMsg(Uuid.random(), conversation, creator, "Scheduled task ${s.id} created by ${s.creator}: ${s.prompt}", System.currentTimeMillis(), sender = creator)
                     log("schedule ${s.id} firing in $conversation")
@@ -623,7 +627,9 @@ class WatchProcessor(
         }
         val store = sessions ?: return run(prepared.prompt, null)
         val nonce = newNonce()
-        suspend fun attempt(plan: SessionStore.Plan) = run(store.seeded(plan, prepared.prompt, nonce), plan.flags)
+        suspend fun attempt(plan: SessionStore.Plan) = run(store.seeded(plan, prepared.prompt, nonce), plan.flags).also { o ->
+            (o as? BrainOutcome.Output)?.session?.cost?.let { jobs?.spend?.add(scheduled, it) }
+        }
         if (scheduled) {
             val plan = store.plan(conversation, fresh = "scheduled")
             return attempt(plan).also { outcome -> store.record(conversation, plan, outcome, persist = false)?.let { log("$conversation $it") } }

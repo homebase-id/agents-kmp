@@ -30,6 +30,8 @@ class JobRunner(
     private val onFinished: (suspend (JobReport) -> Unit)? = null,
     // a job that takes joins waits this long after its last trigger before it may start
     private val settleMs: Long = 0,
+    // dailyCostCap: new jobs are refused once today's spend reaches the cap
+    val spend: SpendLedger? = null,
 ) {
     private class Job(val id: Int, val conversation: Uuid, val operators: Set<String>, val work: suspend () -> BrainOutcome, val deliver: suspend (String) -> Unit, val schedule: String?, val join: ((List<ChatMsg>) -> Unit)?, val steer: Steer?) {
         var ready = false
@@ -72,6 +74,11 @@ class JobRunner(
         steer: Steer? = null,
         work: suspend () -> BrainOutcome,
     ): String {
+        if (attempt == 0 && spend?.capped() == true) {
+            val refusal = tagged(prefix, "I've hit today's spend cap (${usd(spend.cap!!)}), try again after midnight.")
+            announce(refusal)
+            return refusal
+        }
         val accepted = synchronized(lock) {
             if (attempt == 0 && !operators.all(ledger::allows)) {
                 null
@@ -293,7 +300,7 @@ class JobRunner(
     }
 
     fun status(operator: String? = null): String = synchronized(lock) {
-        val mine = operator?.let { "; your jobs today: ${ledger.used(it)}/${ledger.perDay}" }.orEmpty()
+        val mine = operator?.let { "; your jobs today: ${ledger.used(it)}/${ledger.perDay}" }.orEmpty() + spend?.let { "; ${it.summary()}" }.orEmpty()
         if (running.isEmpty() && queue.isEmpty()) return tagged(prefix, "No jobs right now$mine")
         val working = running.values.sortedBy { it.id }.joinToString(" and ") { r ->
             "job ${r.id}${if (r.scheduled) " (scheduled)" else ""} for ${(now() - r.startedAt) / 60_000}m"

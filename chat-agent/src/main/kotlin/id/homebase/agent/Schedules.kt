@@ -22,6 +22,7 @@ const val MAX_SCHEDULES_PER_CONVERSATION = 10
 const val MAX_SCHEDULE_PROMPT_CODEPOINTS = 2000
 const val MIN_SCHEDULE_INTERVAL_MINUTES = 15L
 const val SCHEDULE_TICK_MS = 30_000L
+const val DEFAULT_SCHEDULE_CATCH_UP_MS = 3 * 3_600_000L
 const val SCHEDULE_FORMS = "every <N>m|h (at least 15 minutes), daily HH:MM, every weekday HH:MM, every mon|tue|wed|thu|fri|sat|sun[,<day>...] HH:MM, once YYYY-MM-DD HH:MM"
 
 private val DAYS = DayOfWeek.entries.associateBy { it.name.take(3).lowercase() }
@@ -49,6 +50,14 @@ sealed interface When {
     class Once(val at: LocalDateTime) : When {
         override fun next(after: ZonedDateTime) = ZonedDateTime.of(at, after.zone).takeIf { it.isAfter(after) }
     }
+}
+
+// the latest calendar slot at or before `at` (null for intervals, which keep their stored nextRun)
+private fun lastSlot(rule: When, at: ZonedDateTime): ZonedDateTime? = when (rule) {
+    is When.Interval -> null
+    is When.Once -> ZonedDateTime.of(rule.at, at.zone).takeIf { !it.isAfter(at) }
+    is When.Daily -> (0L..7L).asSequence().map { at.toLocalDate().minusDays(it) }.filter { it.dayOfWeek in rule.days }
+        .map { ZonedDateTime.of(it, rule.time, at.zone) }.firstOrNull { !it.isAfter(at) }
 }
 
 private fun parseTime(text: String): LocalTime {
@@ -102,6 +111,7 @@ class Schedule(
 class ScheduleStore(
     private val file: File?,
     val zone: ZoneId,
+    private val catchUpMs: Long = DEFAULT_SCHEDULE_CATCH_UP_MS,
     private val log: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -116,6 +126,28 @@ class ScheduleStore(
                 o["enabled"]?.jsonPrimitive?.boolean ?: true,
             )
         }
+        catchUp()
+    }
+
+    // at load: calendar slots are recomputed in the current timezone (a timezone change moves them); the latest slot missed by at most
+    // catchUpMs that is after the schedule's creation and its last run fires once now, older misses are skipped
+    private fun catchUp() {
+        val at = now()
+        val base = zoned(at)
+        var changed = false
+        for (s in items.toList().filter { it.enabled }) {
+            val rule = parseWhen(s.whenText, zone, base.minusYears(1000))
+            val missed = lastSlot(rule, base)?.toInstant()?.toEpochMilli()?.takeIf { it > s.created && it > (s.lastRun ?: Long.MIN_VALUE) && at - it <= catchUpMs }
+            val next = when {
+                rule is When.Interval -> if (s.nextRun < at - catchUpMs) at + rule.minutes * 60_000 else s.nextRun
+                else -> missed ?: rule.next(base)?.toInstant()?.toEpochMilli()
+            }
+            if (next == s.nextRun) continue
+            changed = true
+            if (next == null) items.remove(s) else items[items.indexOf(s)] = s.copy(nextRun = next)
+            log("schedule ${s.id} ${if (missed != null) "missed ${zoned(missed).format(NEXT_RUN_FORMAT)}, running it now" else if (next == null) "missed its once-time, removed" else "next run moved to ${zoned(next).format(NEXT_RUN_FORMAT)}"}")
+        }
+        if (changed) save()
     }
 
     private fun zoned(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone)

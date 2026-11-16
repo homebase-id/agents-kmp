@@ -8,10 +8,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-// the live status card of a chat job (operatorSteer): posted once the job has run this long, edited at most this often
-const val JOB_CARD_AFTER_MS = 45_000L
-const val JOB_CARD_EDIT_MS = 10_000L
-const val STOP_ACTION = "stop"
+// the current step of a streaming chat job, named in the reply to a stop
 private const val STEP_CODEPOINTS = 80
 
 fun elapsedText(ms: Long): String {
@@ -46,17 +43,4 @@ fun streamStep(line: String): String? {
     val content = runCatching { event["message"]!!.jsonObject["content"]!!.jsonArray }.getOrNull() ?: return null
     val use = content.lastOrNull { (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == "tool_use" } as? JsonObject ?: return null
     return toolStep(use["name"]?.jsonPrimitive?.contentOrNull ?: return null, use["input"] as? JsonObject)
-}
-
-fun workingCardTree(step: String?, elapsedMs: Long): ByteArray {
-    val t = CardTree()
-    val head = t.text("**Working** · ${if (elapsedMs < 60_000) "under a minute" else "${elapsedMs / 60_000}m"}")
-    val now = t.text(step ?: "Thinking", style = "caption")
-    val stop = t.button("Stop", "outlined", STOP_ACTION)
-    return t.bytes(t.parent("card", listOf(head, now, stop)))
-}
-
-fun finalCardTree(line: String): ByteArray {
-    val t = CardTree()
-    return t.bytes(t.parent("card", listOf(t.text(line))))
 }

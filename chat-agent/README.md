@@ -681,14 +681,7 @@ message with attachments (the job's loader handles those), and operator commands
 the old handling. The chat-job prompt tells the brain such messages may arrive and to run long subagents in the background
 so they can reach it.
 
-Where the chat takes agent cards, such a job also gets one live status card instead of the brain's progress line and the
-late ack (the prompt tells the brain not to send progress messages): posted once the job has run 45 s (none if it finished
-sooner), it shows the current step, taken from the stream's tool calls (a Bash or subagent description, a file name, a
-fetched host, a humanised MCP tool name; never commands, queries or other tool inputs), the elapsed minutes, and a Stop
-button; it is edited at most every 10 s, and at the end becomes one line without buttons (`Done in 4m 12s`,
-`Stopped after 1m 3s`, `Failed after ...`).
-
-`@<nickname> stop [id]` (or the card's Stop button, operators only) stops the running chat job cleanly: the brain gets the
+`@<nickname> stop [id]` (operators only) stops the running chat job cleanly: the brain gets the
 stream-json interrupt (`{"type":"control_request","request_id":...,"request":{"subtype":"interrupt"}}`, Esc in Claude
 Code), ends the turn with its error result, and the job replies `Stopped: <what it was doing>`; the session is kept, so the
 next job resumes it. No result within 20 s = the run is killed. A job that cannot take the interrupt (not streaming, still

@@ -133,7 +133,7 @@ class Steer : AbstractCoroutineContextElement(Steer) {
     private val lines = ArrayList<String>()
     private var input: OutputStream? = null
     private var done = false
-    // what the run is doing (its last tool_use), for the status card and the "Stopped: ..." line
+    // what the run is doing (its last tool_use), for the "Stopped: ..." line
     @Volatile var step: String? = null
     // set by interrupt(): the run ends with whatever result it gives, and is a stop, not a failure
     @Volatile var interrupted = false

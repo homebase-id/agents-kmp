@@ -233,7 +233,7 @@ fun agentUiTools(): List<ToolDef> = listOf(
         listOf("conversationId", "tree", "fallback"), stdio = false, write = true,
     ) { b, a -> toolSendUi(b, a) },
     ToolDef(
-        EDIT_UI_TOOL, "Replace the whole tree of one of your cards and bump its rev, so actions on the old version are stale; send every node again, not just the changed ones. After a terminal action, edit the card to remove its buttons. $AGENT_UI_RULES",
+        EDIT_UI_TOOL, "Replace the whole tree of one of your cards and bump its rev, so actions on the old version are stale; send every node again, not just the changed ones. After a terminal action, edit the card to remove its buttons. An edit changes the card where it is and posts nothing new, so the owner does not see it unless the card is among the last few messages: to show new content after the card has scrolled up, send a new card (send_ui) instead, and never point him to an edit he cannot see. $AGENT_UI_RULES",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
             put("messageId", MESSAGE_PROP)

@@ -47,7 +47,7 @@ class JobsTest {
             harness = TestHarness(
                 config, identity = self.toString(),
                 jobs = JobRunner(scope, JobLedger(null, maxJobs), prefix = "", settleMs = settleMs),
-                cards = cards, jobCardAfterMs = 100,
+                cards = cards,
                 brainFn = { p, t, _ -> if (t == Tier.OPERATOR) { started += p; operatorWork(p) } else BrainOutcome.Output("pong") },
             )
         }
@@ -606,41 +606,6 @@ class JobsTest {
         assertEquals(OperatorCommand.Stop(4), parseOperatorCommand("@agent stop 4", "agent"))
     }
 
-    private class Cards(override val self: OdinId) : AgentBackend {
-        override val allowlist: Allowlist = Allowlist.default(self)
-        val sent = CopyOnWriteArrayList<Pair<Uuid, String>>()
-        val edits = CopyOnWriteArrayList<Pair<Uuid, String>>()
-        override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = emptyList<ChatMsg>()
-        override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?) = Uuid.random()
-        override suspend fun sendAgentUi(conversationId: Uuid, descriptor: id.homebase.chat.agentui.AgentUiDescriptor, tree: ByteArray, images: List<OutFile>): Uuid =
-            Uuid.random().also { sent += it to tree.decodeToString() }
-        override suspend fun editAgentUi(conversationId: Uuid, message: ChatMsg, descriptor: id.homebase.chat.agentui.AgentUiDescriptor, tree: ByteArray) {
-            edits += message.id to tree.decodeToString()
-        }
-    }
-
-    @Test
-    fun statusCardShowsTheStepAndItsStopButtonInterruptsTheJob() = runBlocking<Unit> {
-        val ready = File.createTempFile("ready", "").also { it.delete() }
-        val cmd = fakeInterruptibleBrain(ready)
-        val cards = Cards(self)
-        val r = rig(steer = true, cards = cards) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR) }
-        r.say(dm, op, "@agent long task")
-        until("card") { cards.sent.isNotEmpty() }
-        val (card, tree) = cards.sent.single()
-        until("step on the card") { (cards.edits.lastOrNull()?.second ?: tree).contains("Sleeping a bit") }
-        assertFalse((cards.sent.map { it.second } + cards.edits.map { it.second }).any { "SECRETTOKEN" in it }, "tool inputs never reach the card")
-        assertTrue(STATUS_CARD_PROMPT_LINE in r.started.single() && PROGRESS_PROMPT_LINE !in r.started.single())
-        r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, op, "", ++r.n, dataType = id.homebase.chat.services.ChatProtocol.ChatAgentUiActionMessageDataType, sender = op,
-            rawContent = id.homebase.chat.services.content.MessageContentParser.serialize(id.homebase.chat.services.content.MessageContent.AgentUiAction(
-                id.homebase.chat.agentui.AgentUiActionDescriptor(target = card, rev = 0, actionId = STOP_ACTION, label = "Stop", values = emptyMap())))))) 
-        until("stopped") { "Stopped: Sleeping a bit" in r.texts() }
-        until("card closed") { cards.edits.lastOrNull()?.second?.contains("Stopped after") == true }
-        assertFalse(cards.edits.last().second.contains("button"), "the final card has no buttons")
-        assertEquals(card, cards.edits.last().first)
-        assertFalse(r.texts().any { it.startsWith("On it") }, r.texts().toString())
-    }
-
     @Test
     fun typedStopInterruptsAndCancelStillKills() = runBlocking<Unit> {
         val ready = File.createTempFile("ready", "").also { it.delete() }
@@ -665,8 +630,6 @@ class JobsTest {
         assertEquals("Searching the web", toolStep("WebSearch", input("query" to "secret")))
         assertEquals("Send message", toolStep("mcp__chat__send_message", input("text" to "hi")))
         assertEquals("Research the PRs", toolStep("Agent", input("description" to "Research the PRs", "prompt" to "long")))
-        requireValidTree(workingCardTree("Reading Brain.kt", 125_000), emptySet())
-        requireValidTree(finalCardTree("Done in 2m 5s"), emptySet())
         assertEquals("4m 12s", elapsedText(252_000))
     }
 }

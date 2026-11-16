@@ -6,6 +6,9 @@ import id.homebase.chat.services.ChatProtocol
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -64,6 +67,9 @@ class WatchProcessor(
     private val peerNotes: PeerBudget = PeerBudget(null, "peer-in"),
     // sends and edits the chat-agent's own cards (approval results, command replies); null = plain text only
     private val cards: AgentBackend? = null,
+    // a streaming chat job's status card is posted after this long and edited at most this often
+    private val jobCardAfterMs: Long = JOB_CARD_AFTER_MS,
+    private val jobCardEditMs: Long = JOB_CARD_EDIT_MS,
 ) {
     private val self = OdinId(identity)
     private val trust = TrustPolicy(config, self)
@@ -93,6 +99,8 @@ class WatchProcessor(
     // a press on an approval card's button: decided here like the typed command, never by the brain
     private class CardPress(val command: OperatorCommand, val card: ChatMsg)
     private val presses = HashMap<Uuid, CardPress>()
+    // the live status cards of running chat jobs: card id -> conversation; their Stop button interrupts the job
+    private val jobCards = java.util.concurrent.ConcurrentHashMap<Uuid, Uuid>()
 
     suspend fun handleAll(msgs: List<ChatMsg>): Map<Uuid, String> {
         val results = LinkedHashMap<Uuid, String>()
@@ -193,6 +201,16 @@ class WatchProcessor(
     private suspend fun resolveCardAction(msg: ChatMsg, batch: List<ChatMsg>, results: MutableMap<Uuid, String>): ChatMsg? {
         if (!isCardAction(msg) || msg.expanded || (msg.id in seen && msg.id !in pending) || msg.id in store) return msg
         if (!allow.allowsConversation(msg.conversationId)) return msg
+        // Stop on a live status card: no rev check (the card is edited as the job runs), only an operator may press it
+        if (msg.agentUiAction()?.let { it.actionId == STOP_ACTION && jobCards[it.target] == msg.conversationId } == true) {
+            if (trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
+                presses[msg.id] = CardPress(OperatorCommand.Stop(null), msg)
+                return msg
+            }
+            store.add(msg.id)
+            finish(msg.id, "skip: stop pressed by a non-operator", results)
+            return null
+        }
         val known = batch + recent(msg.conversationId)
         return when (val check = checkCardAction(msg, known, ::isOwn, identity)) {
             is CardActionCheck.Accepted -> {
@@ -268,7 +286,7 @@ class WatchProcessor(
             sorted.any { m -> m.payloads?.any { it.isAudio() && it.audioLengthSeconds() != null } == true }
 
     private fun isEnabled(command: OperatorCommand) = when (command) {
-        is OperatorCommand.Status, is OperatorCommand.Cancel -> jobs != null
+        is OperatorCommand.Status, is OperatorCommand.Cancel, is OperatorCommand.Stop -> jobs != null
         OperatorCommand.New -> jobs != null && sessions != null
         OperatorCommand.Schedules, is OperatorCommand.Unschedule -> schedules != null
         OperatorCommand.Approvals, is OperatorCommand.Approve, is OperatorCommand.Reject, is OperatorCommand.Revoke -> approvals != null
@@ -324,6 +342,8 @@ class WatchProcessor(
             is OperatorCommand.Cancel -> "job cancel" to sharedCommandText(
                 command, jobs, sessions, conversation, "", ownsJob(conversation, trust.isListed(msg.sender), allow, effectiveSender(msg)),
             ).orEmpty()
+            // sent: the job's own "Stopped: ..." reply is the answer
+            is OperatorCommand.Stop -> "job stop" to jobs!!.interrupt(command.id, ownsJob(conversation, trust.isListed(msg.sender), allow, effectiveSender(msg))).orEmpty()
             OperatorCommand.Schedules -> "schedule schedules" to tagged(
                 config.replyPrefix,
                 schedules!!.let { s -> s.list(conversation).joinToString("\n") { s.describe(it) } }.ifEmpty { "no schedules in this conversation" },
@@ -334,7 +354,7 @@ class WatchProcessor(
             )
             else -> error("approval commands are handled above")
         }
-        safeReply(conversation, text)
+        if (text.isNotEmpty()) safeReply(conversation, text)
         store.add(msg.id)
         finish(msg.id, label, results)
     }
@@ -510,7 +530,7 @@ class WatchProcessor(
         }
     }
 
-    private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null, restarted: Boolean = false, steering: Boolean = false): Prepared {
+    private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null, restarted: Boolean = false, steering: Boolean = false, statusCard: Boolean = false): Prepared {
         val members = allow.info(conversation)?.members
         val noteToSelf = isNoteToSelf(conversation)
         val shared = tier == Tier.OPERATOR && config.operatorContext == OperatorContext.ALL && !trust.fullyTrusted(members, noteToSelf, conversation)
@@ -536,6 +556,7 @@ class WatchProcessor(
             REFERENCE_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && leaseFor != null },
             PROGRESS_PROMPT_LINE.takeIf { progress },
             STEER_PROMPT_LINE.takeIf { steering },
+            STATUS_CARD_PROMPT_LINE.takeIf { statusCard },
             RESTARTED_PROMPT_LINE.takeIf { restarted },
         ).joinToString("\n").ifEmpty { null }
         val ctx = listOfNotNull(context(conversation), noticeLine).joinToString("\n").ifEmpty { null }
@@ -564,6 +585,8 @@ class WatchProcessor(
         if (steerable && config.operatorSteer && runner.busy(conversation, scheduled = false) && sorted.none { m -> m.payloads.orEmpty().any { it.key != ChatProtocol.DefaultPayloadKey } } &&
             runner.steer(conversation, operators, sorted, steerPrompt(expandAll(sorted)))) return done("steered")
         val steer = Steer().takeIf { config.operatorSteer && schedule == null && handoff == null }
+        // a streaming chat job shows its progress on one status card instead of the brain's progress line and the late ack
+        val cardBackend = cards?.takeIf { steer != null && it.disclose(conversation, "").isBlank() }
         val triggers = ArrayList<ChatMsg>()
         // view-once bytes a locked run kept for these triggers move to the job, so settling them does not wipe them first
         val held = java.util.concurrent.ConcurrentHashMap<Uuid, List<Attachment>>()
@@ -583,6 +606,7 @@ class WatchProcessor(
             holding = {
                 val spoke = lastSpoke[conversation]?.let { clock() - it < ACK_QUIET_MS } == true
                 when {
+                    cardBackend != null -> log("$conversation late ack dropped: the status card shows progress")
                     (live?.sent ?: 0) > 0 -> log("$conversation late ack dropped: the run already sent something")
                     spoke -> log("$conversation late ack dropped: spoke here within ${ACK_QUIET_MS / 60_000}m")
                     else -> announce(it)
@@ -605,19 +629,73 @@ class WatchProcessor(
                 var prepared: Prepared? = null
                 val lease = leaseFor?.invoke(conversation, Tier.OPERATOR, effectiveSender(all.last()))
                 live = lease
+                val card = JobCardState(System.currentTimeMillis())
                 try {
-                    prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null, handoff = handoff, restarted = attempt > 0, steering = steer != null)
-                    withContext(steer ?: EmptyCoroutineContext) { runOperator(conversation, prepared, lease, scheduled = schedule != null) }.also {
+                    prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null && cardBackend == null, handoff = handoff, restarted = attempt > 0, steering = steer != null, statusCard = cardBackend != null)
+                    coroutineScope {
+                        val shown = cardBackend?.let { b -> launch { showJobCard(b, conversation, steer!!, card) } }
+                        try {
+                            withContext(steer ?: EmptyCoroutineContext) { runOperator(conversation, prepared, lease, scheduled = schedule != null) }
+                        } finally {
+                            shown?.cancel()
+                        }
+                    }.also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
                         carded = it is BrainOutcome.Output && (lease?.cards ?: 0) > 0
+                        card.end = if (steer?.interrupted == true) "Stopped after" else if (it is BrainOutcome.Output) "Done in" else "Failed after"
                     }
                 } finally {
+                    if (cardBackend != null && card.id != null) withContext(NonCancellable) { closeJobCard(cardBackend, conversation, card) }
                     (prepared?.attachments.orEmpty() + held.values.flatten()).forEach { if (it.ephemeral) it.wipe() }
                     lease?.close()
                 }
             },
         )
         done("job")
+    }
+
+    private class JobCardState(val start: Long) {
+        var id: Uuid? = null
+        var rev = 0
+        // the final line's lead: a job ended by cancel (or an error) stays "Stopped after"
+        var end = "Stopped after"
+    }
+
+    private fun cardStub(id: Uuid, conversation: Uuid) = ChatMsg(id, conversation, self, "", System.currentTimeMillis(), dataType = ChatProtocol.ChatAgentUiMessageDataType)
+
+    // posts the job's status card once it has run jobCardAfterMs, then edits it when the step or the minute changes, at most every jobCardEditMs
+    private suspend fun showJobCard(backend: AgentBackend, conversation: Uuid, steer: Steer, card: JobCardState) {
+        try {
+            delay(jobCardAfterMs)
+            var shown = workingCardTree(steer.step, System.currentTimeMillis() - card.start)
+            fun fallback() = "Working: ${steer.step ?: "thinking"}"
+            card.id = backend.sendAgentUi(conversation, cardDescriptor(fallback(), null, 0), shown, emptyList()).also { jobCards[it] = conversation }
+            while (true) {
+                delay(jobCardEditMs)
+                val next = workingCardTree(steer.step, System.currentTimeMillis() - card.start)
+                if (next.contentEquals(shown)) continue
+                backend.editAgentUi(conversation, cardStub(card.id!!, conversation), cardDescriptor(fallback(), null, ++card.rev), next)
+                shown = next
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("$conversation status card error: ${e.message}")
+        }
+    }
+
+    // the final one-liner, buttons gone
+    private suspend fun closeJobCard(backend: AgentBackend, conversation: Uuid, card: JobCardState) {
+        val id = card.id ?: return
+        jobCards.remove(id)
+        val line = "${card.end} ${elapsedText(System.currentTimeMillis() - card.start)}"
+        try {
+            backend.editAgentUi(conversation, cardStub(id, conversation), cardDescriptor(line, null, ++card.rev), finalCardTree(line))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("$conversation status card not closed: ${e.message}")
+        }
     }
 
     // a scheduled job runs beside the chat lane, so it never resumes or records the conversation's session (the chat job may be using it); it starts fresh with the notes

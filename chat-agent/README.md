@@ -653,7 +653,7 @@ With `operatorBrain` set, an operator-tier trigger does not run inline. It becom
 conversation gets the brain output (capped at 200 KB of text, tail cut with a marker) or
 `🤖 Sorry, I couldn't finish that: ...`. The job is killed with all its child processes after `operatorTimeout`.
 Operators (in a conversation that passes the allowlist) can send `@<nick> status` (running job, queue) and
-`@<nick> cancel` (or `@<nick> cancel <n>`); from anyone else these are ordinary chat text. A job can be cancelled only from
+`@<nick> cancel` (or `@<nick> cancel <n>`), and with `operatorSteer` `@<nick> stop [n]` (see Mid-run steering); from anyone else these are ordinary chat text. A job can be cancelled only from
 the conversation that started it (or by a listed `operators=` identity who is a member of that conversation). `maxJobsPerDay` is a per-operator budget: one operator reaching it does not block another. The capped operator gets one
 `🤖 I've hit today's job limit, try again tomorrow.` per day and is ignored after that; `@<nick> status` shows their own `your jobs today: used/limit`. Jobs do not count against `maxRunsPerHour` /
 `maxRunsPerDay`. Queued and running jobs are tracked in `jobs-pending.txt` (conversation, operators, trigger message ids,
@@ -680,6 +680,19 @@ and cost come from it too); stdin is closed at the first result event so the bra
 message with attachments (the job's loader handles those), and operator commands (`status`, `cancel`, approve, ...) keep
 the old handling. The chat-job prompt tells the brain such messages may arrive and to run long subagents in the background
 so they can reach it.
+
+Where the chat takes agent cards, such a job also gets one live status card instead of the brain's progress line and the
+late ack (the prompt tells the brain not to send progress messages): posted once the job has run 45 s (none if it finished
+sooner), it shows the current step, taken from the stream's tool calls (a Bash or subagent description, a file name, a
+fetched host, a humanised MCP tool name; never commands, queries or other tool inputs), the elapsed minutes, and a Stop
+button; it is edited at most every 10 s, and at the end becomes one line without buttons (`Done in 4m 12s`,
+`Stopped after 1m 3s`, `Failed after ...`).
+
+`@<nickname> stop [id]` (or the card's Stop button, operators only) stops the running chat job cleanly: the brain gets the
+stream-json interrupt (`{"type":"control_request","request_id":...,"request":{"subtype":"interrupt"}}`, Esc in Claude
+Code), ends the turn with its error result, and the job replies `Stopped: <what it was doing>`; the session is kept, so the
+next job resumes it. No result within 20 s = the run is killed. A job that cannot take the interrupt (not streaming, still
+queued, scheduled) is cancelled instead; `cancel` still kills at once.
 
 ### Operator sessions (cost-aware, claude brain)
 

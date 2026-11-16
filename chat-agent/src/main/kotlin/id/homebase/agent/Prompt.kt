@@ -16,6 +16,9 @@ const val PROGRESS_PROMPT_LINE =
 // chat jobs with operatorSteer: messages sent while the job runs arrive as new user turns mid-run
 const val STEER_PROMPT_LINE =
     "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and acknowledge one briefly only if it changes the plan. Run long subagents in the background so new messages can reach you."
+// chat jobs with a status card: the chat-agent shows progress, so the brain sends none
+const val STATUS_CARD_PROMPT_LINE =
+    "Do not send progress, status or ETA messages: the chat-agent shows the owner a live status card for this job (current step, elapsed time, a Stop button)."
 // operator tier with chat tools: names over ids, replies that thread, and reply-to-approve
 const val REFERENCE_PROMPT_LINE =
     "Refer to posts and other items by their name (title or topic), never by an internal id alone. When you answer or follow up on one specific earlier message or card, pass its id as send_message's replyToId. Operators can decide an approval request by replying yes, no or always to its card."

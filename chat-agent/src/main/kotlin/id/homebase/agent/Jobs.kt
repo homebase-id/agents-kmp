@@ -309,6 +309,14 @@ class JobRunner(
         tagged(prefix, "Working on $working$waiting$mine")
     }
 
+    // a clean stop: the running chat job's brain gets the interrupt and ends with a "Stopped: ..." reply, keeping its session; null = sent.
+    // A job that cannot take it (not streaming, queued, scheduled) is cancelled instead
+    fun interrupt(id: Int?, mayCancel: (Uuid) -> Boolean = { true }): String? {
+        val job = synchronized(lock) { running[false]?.takeIf { (id == null || it.id == id) && mayCancel(it.conversation) } }
+        if (job?.steer?.interrupt() == true) return null.also { log("${job.conversation} job ${job.id} interrupted") }
+        return cancel(id, mayCancel)
+    }
+
     fun cancel(id: Int?, mayCancel: (Uuid) -> Boolean = { true }): String = synchronized(lock) {
         // a bare cancel takes the chat job first: the one the operator is most likely waiting on
         val target = id ?: running[false]?.id ?: running[true]?.id ?: queue.firstOrNull()?.id ?: return tagged(prefix, "No jobs right now.")
@@ -406,6 +414,7 @@ fun jobText(outcome: BrainOutcome, prefix: String = BOT_PREFIX): String? = when 
 sealed interface OperatorCommand {
     data object Status : OperatorCommand
     data class Cancel(val id: Int?) : OperatorCommand
+    data class Stop(val id: Int?) : OperatorCommand
     data object New : OperatorCommand
     data object Schedules : OperatorCommand
     data class Unschedule(val id: String) : OperatorCommand
@@ -466,6 +475,7 @@ fun parseOperatorCommand(text: String, nickname: String): OperatorCommand? {
     if (parts.size == 3) {
         return when (verb) {
             "cancel" -> parts[2].toIntOrNull()?.let(OperatorCommand::Cancel)
+            "stop" -> parts[2].toIntOrNull()?.let(OperatorCommand::Stop)
             "unschedule" -> OperatorCommand.Unschedule(parts[2])
             "revoke" -> OperatorCommand.Revoke(parts[2])
             else -> null
@@ -474,6 +484,7 @@ fun parseOperatorCommand(text: String, nickname: String): OperatorCommand? {
     return when (verb) {
         "status" -> OperatorCommand.Status
         "cancel" -> OperatorCommand.Cancel(null)
+        "stop" -> OperatorCommand.Stop(null)
         "new" -> OperatorCommand.New
         "schedules" -> OperatorCommand.Schedules
         "approvals" -> OperatorCommand.Approvals

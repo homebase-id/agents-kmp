@@ -133,6 +133,31 @@ class Steer : AbstractCoroutineContextElement(Steer) {
     private val lines = ArrayList<String>()
     private var input: OutputStream? = null
     private var done = false
+    // what the run is doing (its last tool_use), for the status card and the "Stopped: ..." line
+    @Volatile var step: String? = null
+    // set by interrupt(): the run ends with whatever result it gives, and is a stop, not a failure
+    @Volatile var interrupted = false
+        private set
+    // kills the run's process group: the fallback when an interrupt gets no result in time
+    @Volatile internal var kill: (() -> Unit)? = null
+
+    // the stream-json control interrupt (as Esc in Claude Code); false = no live run to interrupt
+    @Synchronized
+    fun interrupt(): Boolean {
+        val out = input ?: return false
+        if (done || !write(out, "{\"type\":\"control_request\",\"request_id\":\"stop-${System.nanoTime()}\",\"request\":{\"subtype\":\"interrupt\"}}\n")) return false
+        interrupted = true
+        Thread {
+            Thread.sleep(INTERRUPT_GRACE_MS)
+            if (!synchronized(this) { done }) kill?.invoke()
+        }.apply { isDaemon = true }.start()
+        return true
+    }
+
+    internal fun observe(line: String) {
+        streamStep(line)?.let { step = it }
+        if (isResultEvent(line)) close()
+    }
 
     // false = the run already gave its result (or stdin broke): the caller makes a follow-up job instead
     @Synchronized
@@ -164,6 +189,9 @@ class Steer : AbstractCoroutineContextElement(Steer) {
 
     private fun write(out: OutputStream, line: String) = runCatching { out.write(line.encodeToByteArray()); out.flush() }.isSuccess
 }
+
+// an interrupted run that gives no result in this long is killed
+const val INTERRUPT_GRACE_MS = 20_000L
 
 suspend fun runBrain(
     brain: Brain,
@@ -200,6 +228,9 @@ suspend fun runBrain(
             timeoutMs, tier, cwd, env, steer,
         )
         val parsed = when {
+            // a stop is not a failure: the session (when the result came) is kept so the next job resumes it
+            steer?.interrupted == true && outcome is BrainOutcome.Output ->
+                BrainOutcome.Output("Stopped" + steer.step?.let { ": $it" }.orEmpty(), session = stoppedSession(outcome.stdout).takeIf { sessionFlags != null })
             stream && outcome is BrainOutcome.Output -> parseStreamResult(outcome.stdout, sessions = sessionFlags != null && tier == Tier.OPERATOR)
             sessionFlags != null && tier == Tier.OPERATOR && outcome is BrainOutcome.Output -> parseSessionOutput(outcome.stdout) ?: outcome
             else -> outcome
@@ -226,8 +257,9 @@ private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: 
         } catch (e: Exception) {
             return@withContext BrainOutcome.Failed("could not start: ${e.message}")
         }
-        val out = if (steer == null) process.inputStream.readTextAsync() else process.inputStream.readTextAsync { if (isResultEvent(it)) steer.close() }
+        val out = if (steer == null) process.inputStream.readTextAsync() else process.inputStream.readTextAsync(steer::observe)
         val err = process.errorStream.readTextAsync()
+        steer?.kill = { killGroup(process.pid()); process.destroyForcibly() }
         Thread {
             if (steer != null) steer.open(process.outputStream, prompt)
             else runCatching { process.outputStream.use { it.write(prompt.encodeToByteArray()) } }
@@ -246,7 +278,7 @@ private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: 
             }
         }
         val code = process.exitValue()
-        if (code != 0) {
+        if (code != 0 && steer?.interrupted != true) {
             val detail = err.get(2, TimeUnit.SECONDS).trim().lineSequence().firstOrNull().orEmpty()
             return@withContext BrainOutcome.Failed("exit $code${if (detail.isNotEmpty()) ": $detail" else ""}")
         }

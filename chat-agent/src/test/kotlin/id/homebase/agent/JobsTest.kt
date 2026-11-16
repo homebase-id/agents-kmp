@@ -31,6 +31,7 @@ class JobsTest {
         maxJobs: Int = 10,
         settleMs: Long = 0,
         steer: Boolean = false,
+        cards: AgentBackend? = null,
         val operatorWork: suspend (String) -> BrainOutcome,
     ) {
         val started = CopyOnWriteArrayList<String>()
@@ -46,6 +47,7 @@ class JobsTest {
             harness = TestHarness(
                 config, identity = self.toString(),
                 jobs = JobRunner(scope, JobLedger(null, maxJobs), prefix = "", settleMs = settleMs),
+                cards = cards, jobCardAfterMs = 100,
                 brainFn = { p, t, _ -> if (t == Tier.OPERATOR) { started += p; operatorWork(p) } else BrainOutcome.Output("pong") },
             )
         }
@@ -56,7 +58,7 @@ class JobsTest {
         fun texts() = replies.map { it.second }
     }
 
-    private fun rig(maxJobs: Int = 10, settleMs: Long = 0, steer: Boolean = false, work: suspend (String) -> BrainOutcome) = Rig(self, op, rando, dm, dm2, scope, maxJobs, settleMs, steer, work)
+    private fun rig(maxJobs: Int = 10, settleMs: Long = 0, steer: Boolean = false, cards: AgentBackend? = null, work: suspend (String) -> BrainOutcome) = Rig(self, op, rando, dm, dm2, scope, maxJobs, settleMs, steer, cards, work)
 
     private suspend fun until(what: String, cond: () -> Boolean) {
         try {
@@ -564,5 +566,107 @@ class JobsTest {
         assertEquals(1, r.started.size, "no follow-up job")
         assertTrue(STEER_PROMPT_LINE in r.started.single())
         assertFalse(r.texts().any { it.startsWith("Got it.") }, r.texts().toString())
+    }
+
+    // a stand-in for claude stream-json that runs one tool until interrupted: the control_request ends it with claude's
+    // error_during_execution result (no text, the session id kept) and exit 1 once stdin closes
+    private fun fakeInterruptibleBrain(ready: File): String {
+        val script = File.createTempFile("brain", ".sh")
+        script.writeText(
+            """
+            read first
+            echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl -H SECRETTOKEN x","description":"Sleeping a bit"}}]}}'
+            touch ${ready.absolutePath}
+            read second
+            case "${'$'}second" in *'"subtype":"interrupt"'*) ;; *) exit 3 ;; esac
+            echo '{"type":"control_response","response":{"subtype":"success"}}'
+            echo '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s9","usage":{"input_tokens":1,"output_tokens":2}}'
+            cat >/dev/null
+            exit 1
+            """.trimIndent(),
+        )
+        return "sh ${script.absolutePath}"
+    }
+
+    @Test
+    fun interruptEndsTheRunAsStoppedAndKeepsTheSession() = runBlocking<Unit> {
+        val ready = File.createTempFile("ready", "").also { it.delete() }
+        val steer = Steer()
+        val run = scope.async(Dispatchers.IO + steer) {
+            runBrain(Brain(fakeInterruptibleBrain(ready)), "work", timeoutMs = 10_000, tier = Tier.OPERATOR, sessionFlags = "--output-format json")
+        }
+        until("ready") { ready.exists() }
+        until("step") { steer.step != null }
+        assertTrue(steer.interrupt())
+        val out = run.await() as BrainOutcome.Output
+        assertEquals("Stopped: Sleeping a bit", out.stdout)
+        assertEquals("s9", out.session?.sessionId)
+        assertFalse(steer.interrupt(), "nothing left to interrupt")
+        assertEquals(OperatorCommand.Stop(null), parseOperatorCommand("@agent stop", "agent"))
+        assertEquals(OperatorCommand.Stop(4), parseOperatorCommand("@agent stop 4", "agent"))
+    }
+
+    private class Cards(override val self: OdinId) : AgentBackend {
+        override val allowlist: Allowlist = Allowlist.default(self)
+        val sent = CopyOnWriteArrayList<Pair<Uuid, String>>()
+        val edits = CopyOnWriteArrayList<Pair<Uuid, String>>()
+        override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = emptyList<ChatMsg>()
+        override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?) = Uuid.random()
+        override suspend fun sendAgentUi(conversationId: Uuid, descriptor: id.homebase.chat.agentui.AgentUiDescriptor, tree: ByteArray, images: List<OutFile>): Uuid =
+            Uuid.random().also { sent += it to tree.decodeToString() }
+        override suspend fun editAgentUi(conversationId: Uuid, message: ChatMsg, descriptor: id.homebase.chat.agentui.AgentUiDescriptor, tree: ByteArray) {
+            edits += message.id to tree.decodeToString()
+        }
+    }
+
+    @Test
+    fun statusCardShowsTheStepAndItsStopButtonInterruptsTheJob() = runBlocking<Unit> {
+        val ready = File.createTempFile("ready", "").also { it.delete() }
+        val cmd = fakeInterruptibleBrain(ready)
+        val cards = Cards(self)
+        val r = rig(steer = true, cards = cards) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR) }
+        r.say(dm, op, "@agent long task")
+        until("card") { cards.sent.isNotEmpty() }
+        val (card, tree) = cards.sent.single()
+        until("step on the card") { (cards.edits.lastOrNull()?.second ?: tree).contains("Sleeping a bit") }
+        assertFalse((cards.sent.map { it.second } + cards.edits.map { it.second }).any { "SECRETTOKEN" in it }, "tool inputs never reach the card")
+        assertTrue(STATUS_CARD_PROMPT_LINE in r.started.single() && PROGRESS_PROMPT_LINE !in r.started.single())
+        r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, op, "", ++r.n, dataType = id.homebase.chat.services.ChatProtocol.ChatAgentUiActionMessageDataType, sender = op,
+            rawContent = id.homebase.chat.services.content.MessageContentParser.serialize(id.homebase.chat.services.content.MessageContent.AgentUiAction(
+                id.homebase.chat.agentui.AgentUiActionDescriptor(target = card, rev = 0, actionId = STOP_ACTION, label = "Stop", values = emptyMap())))))) 
+        until("stopped") { "Stopped: Sleeping a bit" in r.texts() }
+        until("card closed") { cards.edits.lastOrNull()?.second?.contains("Stopped after") == true }
+        assertFalse(cards.edits.last().second.contains("button"), "the final card has no buttons")
+        assertEquals(card, cards.edits.last().first)
+        assertFalse(r.texts().any { it.startsWith("On it") }, r.texts().toString())
+    }
+
+    @Test
+    fun typedStopInterruptsAndCancelStillKills() = runBlocking<Unit> {
+        val ready = File.createTempFile("ready", "").also { it.delete() }
+        val cmd = fakeInterruptibleBrain(ready)
+        val r = rig(steer = true) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR) }
+        r.say(dm, op, "@agent long task")
+        until("ready") { ready.exists() }
+        delay(100)
+        r.say(dm, op, "@agent stop")
+        until("stopped") { "Stopped: Sleeping a bit" in r.texts() }
+        assertFalse(r.texts().any { it.startsWith("Cancelled") })
+        r.say(dm, op, "@agent stop")
+        assertEquals("No jobs right now.", r.texts().last())
+    }
+
+    @Test
+    fun cardStepsShowOnlyDescriptionsFileNamesAndHosts() {
+        fun input(vararg kv: Pair<String, String>) = kotlinx.serialization.json.JsonObject(kv.associate { it.first to kotlinx.serialization.json.JsonPrimitive(it.second) })
+        assertEquals("Running a command", toolStep("Bash", input("command" to "export TOKEN=abc")))
+        assertEquals("Reading Brain.kt", toolStep("Read", input("file_path" to "/x/y/Brain.kt")))
+        assertEquals("Fetching example.com", toolStep("WebFetch", input("url" to "https://example.com/a?token=abc")))
+        assertEquals("Searching the web", toolStep("WebSearch", input("query" to "secret")))
+        assertEquals("Send message", toolStep("mcp__chat__send_message", input("text" to "hi")))
+        assertEquals("Research the PRs", toolStep("Agent", input("description" to "Research the PRs", "prompt" to "long")))
+        requireValidTree(workingCardTree("Reading Brain.kt", 125_000), emptySet())
+        requireValidTree(finalCardTree("Done in 2m 5s"), emptySet())
+        assertEquals("4m 12s", elapsedText(252_000))
     }
 }

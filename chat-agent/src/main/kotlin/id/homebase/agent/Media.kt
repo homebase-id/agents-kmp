@@ -37,6 +37,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -511,12 +513,18 @@ fun streamJsonInput(prompt: String, attachments: List<Attachment>): String {
 fun isResultEvent(line: String) = line.contains("\"result\"") &&
     runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject["type"]?.jsonPrimitive?.contentOrNull == "result" }.getOrDefault(false)
 
+private fun lastResultEvent(stdout: String) = stdout.lineSequence().mapNotNull { line ->
+    runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull()
+}.lastOrNull { it["type"]?.jsonPrimitive?.contentOrNull == "result" }
+
+// an interrupted run's result is an error with no text; its session id and usage still count
+fun stoppedSession(stdout: String): SessionUsage? = lastResultEvent(stdout)?.let {
+    (parseSessionOutput(JsonObject(it + mapOf("result" to JsonPrimitive(""), "is_error" to JsonPrimitive(false))).toString()) as? BrainOutcome.Output)?.session
+}
+
 // sessions = read the session id, usage and notes from the result event, as from --output-format json
 fun parseStreamResult(stdout: String, sessions: Boolean = false): BrainOutcome {
-    val result = stdout.lineSequence().mapNotNull { line ->
-        runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull()
-    }.lastOrNull { it["type"]?.jsonPrimitive?.contentOrNull == "result" }
-        ?: return BrainOutcome.Failed("no result from brain")
+    val result = lastResultEvent(stdout) ?: return BrainOutcome.Failed("no result from brain")
     if (sessions) parseSessionOutput(result.toString())?.let { return it }
     val text = result["result"]?.jsonPrimitive?.contentOrNull.orEmpty()
     return if (result["is_error"]?.jsonPrimitive?.booleanOrNull == true) BrainOutcome.Failed(text.ifEmpty { "brain error" }) else BrainOutcome.Output(text)

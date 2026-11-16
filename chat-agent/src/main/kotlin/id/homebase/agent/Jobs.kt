@@ -352,7 +352,7 @@ private fun decision(verb: String, words: List<String>): OperatorCommand {
 }
 
 // "approve <ids|all> [always]" / "reject <ids|all>" / "revoke [channel]" without the @nickname tag, or led by the bare nickname
-// ("steve approve all", "Steve, revoke"); the caller decides whether the ids make it a command
+// ("<nick> approve all", "<Nick>, revoke"); the caller decides whether the ids make it a command
 fun parseUntaggedDecision(text: String, nickname: String? = null): OperatorCommand? {
     val words = text.trim().split(WHITESPACE)
     val lead = words[0].removePrefix("@").trimEnd(',', ':')

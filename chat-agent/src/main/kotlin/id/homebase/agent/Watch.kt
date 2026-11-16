@@ -169,6 +169,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         sendVoice = { conversation, spoken, caption -> timings.time("send") { sendVoiceNote(conversation, spoken, caption) } },
         sessions = sessionStore,
         peerNotes = PeerBudget(dir, "peer-in"),
+        cards = WatcherBackend(session, config, config.allowlist, previews, visibleTo = { it }),
         scheduleBrain = config.scheduleBrain?.let { cmd ->
             { prompt, attachments, lease, session -> timings.time("brain") { runOperatorBrain(cmd, prompt, attachments, lease, session) } }
         },

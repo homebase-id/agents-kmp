@@ -16,6 +16,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import id.homebase.chat.agentui.AgentUiActionDescriptor
+import id.homebase.chat.agentui.AgentUiDescriptor
+import id.homebase.chat.services.ChatProtocol
+import id.homebase.chat.services.content.MessageContent
+import id.homebase.chat.services.content.MessageContentParser
 
 class ApprovalsTest {
     private val self = OdinId("bot.example.com")
@@ -41,7 +46,32 @@ class ApprovalsTest {
         }
     }
 
-    private inner class Rig(publishCommand: String? = "echo ran >> \"\$COUNT\"; ls {dir}; echo \"env=\$POST_DIR\"", operators: Set<OdinId> = setOf(op), jobs: JobRunner? = null) {
+    // a chat that takes cards: records what is sent and edited, and lists the cards it sent as messages
+    private inner class CardBackend(override val approvals: ApprovalScope?) : AgentBackend {
+        override val allowlist: Allowlist = Allowlist.default(OdinId("owner.example.com"))
+        override val self: OdinId get() = this@ApprovalsTest.self
+        val texts = mutableListOf<String>()
+        val files = mutableListOf<List<OutFile>>()
+        val cards = mutableListOf<Triple<ChatMsg, String, List<OutFile>>>()
+        val edits = mutableListOf<Pair<ChatMsg, String>>()
+        val edited = mutableListOf<AgentUiDescriptor>()
+        override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = cards.map { it.first }
+        override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { texts += text; return Uuid.random() }
+        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String): Uuid { this.files += files; return Uuid.random() }
+        override suspend fun sendAgentUi(conversationId: Uuid, descriptor: AgentUiDescriptor, tree: ByteArray, images: List<OutFile>): Uuid {
+            val msg = ChatMsg(Uuid.random(), conversationId, self, "", System.nanoTime(), dataType = ChatProtocol.ChatAgentUiMessageDataType,
+                rawContent = MessageContentParser.serialize(MessageContent.AgentUi(descriptor)))
+            cards += Triple(msg, tree.decodeToString(), images)
+            return msg.id
+        }
+        override suspend fun editAgentUi(conversationId: Uuid, message: ChatMsg, descriptor: AgentUiDescriptor, tree: ByteArray) {
+            edits += message to tree.decodeToString()
+            edited += descriptor
+        }
+        fun fallback(i: Int) = cards[i].first.agentUiCard()!!.fallback
+    }
+
+    private inner class Rig(publishCommand: String? = "echo ran >> \"\$COUNT\"; ls {dir}; echo \"env=\$POST_DIR\"", operators: Set<OdinId> = setOf(op), jobs: JobRunner? = null, withCards: Boolean = false) {
         val cwd: File = Files.createTempDirectory("approvals").toFile()
         val count = File(cwd, "count")
         val logs = mutableListOf<String>()
@@ -50,6 +80,7 @@ class ApprovalsTest {
         val post = File(cwd, "posts/launch").apply { mkdirs() }
         val harness: TestHarness
         var clock = 1_790_000_000_000L
+        val cards = CardBackend(ApprovalScope(gate, room, op.toString()))
 
         init {
             File(post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"]}""")
@@ -57,12 +88,26 @@ class ApprovalsTest {
             File(post, "slide-02.png").writeBytes(byteArrayOf(4, 5, 6))
             val allow = Allowlist(setOf(room, room2, room3), null, Kind.BOT)
             allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op, rando)), ConversationInfo(room2, "r2", listOf(self, op)), ConversationInfo(room3, "r3", listOf(self, rando))))
-            harness = TestHarness(AgentConfig(allowlist = allow, operators = operators, operatorBrain = "x"), identity = self.toString(), approvals = gate, jobs = jobs)
+            harness = TestHarness(AgentConfig(allowlist = allow, operators = operators, operatorBrain = "x"), identity = self.toString(), approvals = gate, jobs = jobs, cards = cards.takeIf { withCards })
+        }
+
+        // the request card as a message, so the processor finds it in history
+        suspend fun requestCard(dir: String = "posts/launch"): Pair<String, ChatMsg> {
+            val id = request(cards, dir)
+            val card = cards.cards.last().first
+            harness.history = cards.cards.map { it.first }
+            return id to card
+        }
+
+        suspend fun press(card: ChatMsg, action: String, who: OdinId? = op, author: OdinId? = who): String {
+            val d = card.agentUiCard()!!
+            return harness.handle(ChatMsg(Uuid.random(), card.conversationId, author, "", clock++, dataType = ChatProtocol.ChatAgentUiActionMessageDataType, sender = who,
+                rawContent = MessageContentParser.serialize(MessageContent.AgentUiAction(AgentUiActionDescriptor(target = card.id, rev = d.rev, actionId = action, label = action, values = emptyMap())))))
         }
 
         fun backend(conversation: Uuid = room) = Backend(ApprovalScope(gate, conversation, op.toString()))
 
-        suspend fun request(b: Backend = backend(), dir: String = "posts/launch"): String {
+        suspend fun request(b: AgentBackend = backend(), dir: String = "posts/launch"): String {
             val reply = tool("request_approval").run(b, buildJsonObject { put("dir", dir) })
             assertFalse(reply.isError, reply.text)
             return store.list(room).last().id
@@ -520,5 +565,128 @@ class ApprovalsTest {
     fun publishCommandIsParsed() {
         assertEquals("scripts/publish.sh {dir}", parseConfig("operatorBrain=x\npublishCommand=scripts/publish.sh {dir}", op).publishCommand)
         assertTrue(parseConfig("publishCommand=x", op).warnings.any { it.contains("publishCommand is ignored") })
+    }
+
+    private fun png(): ByteArray {
+        val img = java.awt.image.BufferedImage(32, 18, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        return java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(img, "png", it) }.toByteArray()
+    }
+
+    @Test
+    fun requestSendsOneCardWithThreeButtonsAndTheTypedCommandsAsFallback() = runBlocking<Unit> {
+        val r = Rig(withCards = true)
+        File(r.post, "slide-01.png").writeBytes(png())
+        val (id, card) = r.requestCard()
+        val b = r.cards
+        assertEquals(listOf("slide-01.png", "slide-02.png"), b.files.flatten().map { it.name })
+        assertTrue(b.texts.isEmpty(), "card replaces the text: ${b.texts}")
+        val (_, tree, images) = b.cards.single()
+        assertEquals(listOf("slide-01.png"), images.map { it.name })
+        for (part in listOf(""""id":"approve.$id"""", """"id":"approve_always.$id"""", """"id":"reject.$id"""", """"style":"filled"""", """"style":"tonal"""", """"style":"destructive"""",
+            "Hello world", "\"LinkedIn\"", "\"X\"", "chat_web0", "slide-02.png", "requested by $op")) assertTrue(part in tree, "$part in $tree")
+        assertFalse("Slides: " in tree)
+        val fallback = b.fallback(0)
+        assertTrue("@quagmire approve $id" in fallback && "@quagmire reject $id" in fallback && "Hello world" in fallback, fallback)
+        assertEquals(card.id.toString(), r.store.find(room, id)!!.card)
+        assertEquals("Approval needed: Launch", card.agentUiCard()!!.title)
+        // typed commands still work on a carded request
+        assertEquals("approval approve", r.say(op, "@quagmire approve $id"))
+        assertEquals(ApprovalStatus.APPROVED, r.status(id))
+    }
+
+    @Test
+    fun operatorPressingApproveApprovesThroughTheCommandPathAndClosesTheCard() = runBlocking<Unit> {
+        val r = Rig(jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""), withCards = true)
+        val (id, card) = r.requestCard()
+        assertEquals("approval approve", r.press(card, "approve.$id"))
+        assertEquals(ApprovalStatus.APPROVED, r.status(id))
+        assertEquals(op.toString(), r.store.find(room, id)!!.decidedBy)
+        val (edited, tree) = r.cards.edits.single()
+        assertEquals(card.id, edited.id)
+        assertEquals(1, r.cards.edited.single().rev)
+        assertTrue("Approved by $op" in tree && "\"button\"" !in tree, tree)
+        // the closed card is the reply: no second message
+        assertEquals(1, r.cards.cards.size)
+        withTimeout(5_000) { while (r.harness.brainRuns == 0 || "pong" !in r.harness.replies) delay(20) }
+        assertEquals(1, r.harness.brainRuns)
+        assertTrue(r.harness.prompts.single().contains("just approved $id"))
+        assertTrue(r.harness.prompts.none { "card action:" in it.substringBefore("just approved") && "pressed action" in it })
+    }
+
+    @Test
+    fun approveAlwaysPressRecordsGrantsAndRejectPressRejects() = runBlocking<Unit> {
+        val r = Rig(withCards = true)
+        val (id, card) = r.requestCard()
+        assertEquals("approval approve", r.press(card, "approve_always.$id"))
+        assertEquals(setOf("linkedin", "x"), r.store.grants(room).map { it.channel }.toSet())
+        val tree = r.cards.edits.single().second
+        assertTrue("Approved always by $op" in tree && "Standing approval for LinkedIn, X" in tree, tree)
+        r.post.copyRecursively(File(r.cwd, "posts/other"))
+        File(r.cwd, "posts/other/$POST_FILE").writeText("""{"text":"Other","channels":["instagram"]}""")
+        val (other, otherCard) = r.requestCard("posts/other")
+        assertEquals("approval reject", r.press(otherCard, "reject.$other"))
+        assertEquals(ApprovalStatus.REJECTED, r.status(other))
+        assertTrue("Rejected by $op" in r.cards.edits.last().second)
+        assertEquals(0, r.harness.brainRuns)
+    }
+
+    @Test
+    fun nonOperatorAndBotIdentityPressesAreRefused() = runBlocking<Unit> {
+        val r = Rig(operators = setOf(op, self), withCards = true)
+        val (id, card) = r.requestCard()
+        assertEquals("approval refused", r.press(card, "approve.$id", who = rando))
+        assertTrue(r.harness.replies.last().contains("only an operator"))
+        assertEquals("skip: own card action", r.press(card, "approve_always.$id", who = self))
+        r.press(card, "approve.$id", who = null, author = op)
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+        assertTrue(r.store.grants(room).isEmpty())
+        assertTrue(r.cards.edits.isEmpty())
+        assertEquals(0, r.harness.brainRuns)
+    }
+
+    @Test
+    fun actionsOnOtherCardsStillGoToTheBrain() = runBlocking<Unit> {
+        val r = Rig(withCards = true)
+        val (id, card) = r.requestCard()
+        // the brain's own card with a lookalike action id is never an approval
+        sendUi(r.cards, room, """{"root":"c","nodes":[{"id":"c","type":"card","children":["b"]},{"id":"b","type":"button","label":"Approve","action":{"id":"approve.$id"}}]}""".encodeToByteArray(), "Approve?", null)
+        val brainCard = r.cards.cards.last().first
+        r.harness.history = r.cards.cards.map { it.first }
+        assertEquals("replied", r.press(brainCard, "approve.$id"))
+        assertEquals("replied", r.press(card, "edit"))
+        assertEquals(ApprovalStatus.PENDING, r.status(id))
+        assertEquals(2, r.harness.brainRuns)
+        assertTrue(r.harness.prompts.all { "card action: $op pressed action" in it }, r.harness.prompts.toString())
+    }
+
+    @Test
+    fun multiApproveReplyCardListsChannelsOnce() = runBlocking<Unit> {
+        val r = Rig(withCards = true)
+        r.post.copyRecursively(File(r.cwd, "posts/two"))
+        val (a, _) = r.requestCard()
+        val (b, _) = r.requestCard("posts/two")
+        assertEquals("approval approve", r.say(op, "@quagmire approve all always"))
+        assertEquals(listOf(ApprovalStatus.APPROVED, ApprovalStatus.APPROVED), listOf(r.status(a), r.status(b)))
+        assertEquals(2, r.cards.edits.size)
+        val (reply, tree, _) = r.cards.cards.last()
+        assertEquals(3, r.cards.cards.size)
+        assertEquals(1, Regex("Standing approval for LinkedIn, X").findAll(tree).count(), tree)
+        assertTrue("$a" in tree && "$b" in tree && "Approved" in tree, tree)
+        val fallback = reply.agentUiCard()!!.fallback
+        assertEquals(1, Regex("standing approval for linkedin, x").findAll(fallback).count(), fallback)
+        assertTrue(r.harness.replies.isEmpty(), r.harness.replies.toString())
+        r.say(op, "@quagmire approvals")
+        val list = r.cards.cards.last().second
+        assertTrue("Standing approvals" in list && "Recent" in list && "Pending" !in list, list)
+    }
+
+    @Test
+    fun channelLabelsAndNames() {
+        assertEquals("X", channelLabel("x"))
+        assertEquals("LinkedIn", channelLabel("linkedin"))
+        assertEquals("6aede6\u2026", channelLabel("6aede6fde29c69a171827be7"))
+        assertEquals("Agent ready sdk behaviours", humanizeSlug("2026-11-13-agent-ready-sdk-behaviours"))
+        assertEquals(3, pdfPages("%PDF /Type /Pages /Type /Page x /Type/Page /Type /Page>>".toByteArray()))
+        assertEquals(listOf("a".repeat(2000), "b"), chunkText("a".repeat(2000) + "\nb"))
     }
 }

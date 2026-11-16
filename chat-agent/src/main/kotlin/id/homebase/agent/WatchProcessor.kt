@@ -59,6 +59,8 @@ class WatchProcessor(
     // scheduled jobs run on this brain when set (scheduleBrain=), else on the operator brain
     private val scheduleBrain: (suspend (String, List<Attachment>, ToolLease?, String?) -> BrainOutcome)? = null,
     private val peerNotes: PeerBudget = PeerBudget(null, "peer-in"),
+    // sends and edits the chat-agent's own cards (approval results, command replies); null = plain text only
+    private val cards: AgentBackend? = null,
 ) {
     private val self = OdinId(identity)
     private val trust = TrustPolicy(config, self)
@@ -85,6 +87,10 @@ class WatchProcessor(
 
     private class Prepared(val prompt: String, val attachments: List<Attachment>)
 
+    // a press on an approval card's button: decided here like the typed command, never by the brain
+    private class CardPress(val command: OperatorCommand, val card: ChatMsg)
+    private val presses = HashMap<Uuid, CardPress>()
+
     suspend fun handleAll(msgs: List<ChatMsg>): Map<Uuid, String> {
         val results = LinkedHashMap<Uuid, String>()
         val eligible = ArrayList<ChatMsg>()
@@ -103,9 +109,9 @@ class WatchProcessor(
             if (isAwayCommand(msg)) { toggleAway(msg, results); continue }
             val skip = precheck(msg)
             if (skip != null) { finish(msg.id, skip, results); continue }
-            val command = (parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg))?.takeIf(::isEnabled)
+            val command = (if (isCardAction(msg)) presses[msg.id]?.command else parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg))?.takeIf(::isEnabled)
             if (command != null && trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
-                runOperatorCommand(msg, command, results)
+                runOperatorCommand(msg, command, results, presses[msg.id])
                 continue
             }
             if (command is OperatorCommand.Approve || command is OperatorCommand.Reject || command is OperatorCommand.Revoke) {
@@ -184,8 +190,14 @@ class WatchProcessor(
     private suspend fun resolveCardAction(msg: ChatMsg, batch: List<ChatMsg>, results: MutableMap<Uuid, String>): ChatMsg? {
         if (!isCardAction(msg) || msg.expanded || (msg.id in seen && msg.id !in pending) || msg.id in store) return msg
         if (!allow.allowsConversation(msg.conversationId)) return msg
-        return when (val check = checkCardAction(msg, batch + recent(msg.conversationId), ::isOwn, identity)) {
-            is CardActionCheck.Accepted -> check.trigger
+        val known = batch + recent(msg.conversationId)
+        return when (val check = checkCardAction(msg, known, ::isOwn, identity)) {
+            is CardActionCheck.Accepted -> {
+                val d = msg.agentUiAction()
+                val command = d?.let { approvals?.cardDecision(msg.conversationId, it.target, it.actionId) }
+                if (command != null) presses[msg.id] = CardPress(command, known.first { it.id == d.target })
+                check.trigger
+            }
             is CardActionCheck.Rejected -> {
                 store.add(msg.id)
                 finish(msg.id, check.reason, results)
@@ -205,6 +217,7 @@ class WatchProcessor(
         pending.remove(id)
         attempts.remove(id)
         ephemeral.remove(id)?.forEach { it.wipe() }
+        presses.remove(id)
         results[id] = result
         log("$id $result")
     }
@@ -282,9 +295,15 @@ class WatchProcessor(
         finish(msg.id, "approval refused", results)
     }
 
-    private suspend fun runOperatorCommand(msg: ChatMsg, command: OperatorCommand, results: MutableMap<Uuid, String>) {
+    private suspend fun runOperatorCommand(msg: ChatMsg, command: OperatorCommand, results: MutableMap<Uuid, String>, press: CardPress? = null) {
         val conversation = msg.conversationId
-        val approved = ArrayList<String>()
+        if (command is OperatorCommand.Approvals || command is OperatorCommand.Approve || command is OperatorCommand.Reject || command is OperatorCommand.Revoke) {
+            val (label, approved) = runApprovalCommand(msg, command, press)
+            store.add(msg.id)
+            finish(msg.id, label, results)
+            if (approved.isNotEmpty()) resumeAfterApproval(msg, approved)
+            return
+        }
         val (label, text) = when (command) {
             OperatorCommand.Status -> "job status" to sharedCommandText(command, jobs, sessions, conversation, effectiveSender(msg).toString()) { false }.orEmpty()
             OperatorCommand.New -> "job new" to tagged(config.replyPrefix, sharedCommandText(command, jobs, sessions, conversation, "") { false }.orEmpty())
@@ -299,30 +318,99 @@ class WatchProcessor(
                 config.replyPrefix,
                 if (schedules!!.delete(conversation, command.id)) "unscheduled ${command.id}" else "no schedule ${command.id} in this conversation",
             )
-            OperatorCommand.Approvals -> "approval list" to tagged(config.replyPrefix, approvals!!.list(conversation))
-            is OperatorCommand.Approve -> "approval approve" to tagged(
-                config.replyPrefix,
-                decider(msg)?.let { by ->
-                    approvals!!.let { a ->
-                        a.ids(conversation, command.ids).map { id -> id to a.approve(conversation, id, by) }
-                            .onEach { (id, r) -> if (r.startsWith("approved ")) approved += id.lowercase() }
-                            .joinToString("\n") { (id, r) -> r + if (command.always && r.startsWith("approved ")) a.grantFor(conversation, id, by) else "" }
-                    }
-                } ?: "only an operator can approve posts",
-            )
-            is OperatorCommand.Reject -> "approval reject" to tagged(
-                config.replyPrefix,
-                decider(msg)?.let { by -> approvals!!.let { a -> a.ids(conversation, command.ids).joinToString("\n") { a.reject(conversation, it, by) } } } ?: "only an operator can reject posts",
-            )
-            is OperatorCommand.Revoke -> "approval revoke" to tagged(
-                config.replyPrefix,
-                decider(msg)?.let { by -> approvals!!.revoke(conversation, command.channel, by) } ?: "only an operator can revoke standing approvals",
-            )
+            else -> error("approval commands are handled above")
         }
         safeReply(conversation, text)
         store.add(msg.id)
         finish(msg.id, label, results)
-        if (approved.isNotEmpty()) resumeAfterApproval(msg, approved)
+    }
+
+    // returns the result label and the ids newly approved
+    private suspend fun runApprovalCommand(msg: ChatMsg, command: OperatorCommand, press: CardPress?): Pair<String, List<String>> {
+        val gate = approvals!!
+        val conversation = msg.conversationId
+        val by = decider(msg)
+        when (command) {
+            OperatorCommand.Approvals -> {
+                replyCard(conversation, gate.listCard(conversation), gate.list(conversation))
+                return "approval list" to emptyList()
+            }
+            is OperatorCommand.Revoke -> {
+                val text = by?.let { gate.revoke(conversation, command.channel, it) } ?: "only an operator can revoke standing approvals"
+                replyCard(conversation, noticeCardTree("Standing approvals", text.replaceFirstChar { it.uppercaseChar() }), text)
+                return "approval revoke" to emptyList()
+            }
+            else -> Unit
+        }
+        val approve = command is OperatorCommand.Approve
+        val label = if (approve) "approval approve" else "approval reject"
+        if (by == null) {
+            safeReply(conversation, tagged(config.replyPrefix, "only an operator can ${if (approve) "approve" else "reject"} posts"))
+            return label to emptyList()
+        }
+        val always = command is OperatorCommand.Approve && command.always
+        val ids = gate.ids(conversation, (command as? OperatorCommand.Approve)?.ids ?: (command as OperatorCommand.Reject).ids)
+        val decisions = ids.map { if (approve) gate.approve(conversation, it, by) else gate.reject(conversation, it, by) }
+        val grants = if (always) decisions.filter { it.ok }.associateWith { gate.grantFor(conversation, it.id, by) } else emptyMap()
+        val channels = grants.values.flatMap { it.orEmpty() }.distinct()
+        val standing = channels.takeIf { it.isNotEmpty() }?.let { "standing approval for ${it.joinToString(", ")} in this conversation (revoke to stop)" }
+        val standingShown = channels.takeIf { it.isNotEmpty() }?.let { "Standing approval for ${it.joinToString(", ", transform = ::channelLabel)} in this chat (revoke to stop)" }
+        val unreadable = grants.filterValues { it == null }.keys.map { "could not read ${it.id}, no standing approval recorded" }
+        val text = (decisions.map { it.text } + unreadable + listOfNotNull(standing)).joinToString("\n")
+        var pressedClosed = false
+        for (d in decisions) {
+            val a = d.approval ?: continue
+            val card = a.card ?: continue
+            // refused because it was already decided: that decision closed the card
+            if (!d.ok && a.status != ApprovalStatus.PENDING) continue
+            val (outcome, tone) = when {
+                !d.ok -> "Not approved" to "error"
+                !approve -> "Rejected by $by" to "secondary"
+                grants[d] != null -> "Approved always by $by" to "primary"
+                else -> "Approved by $by" to "primary"
+            }
+            val detail = if (!d.ok) d.text else standingShown.takeIf { grants[d] != null }
+            val closed = closeCard(conversation, card, press, resultCardTree(gate.label(a), a.id, outcome, tone, detail), "${a.id}: $outcome" + (detail?.let { ". $it" } ?: ""))
+            if (closed && press?.card?.id?.toString() == card) pressedClosed = true
+        }
+        // a press whose card now shows the outcome needs no second message
+        if (!(pressedClosed && decisions.size == 1)) {
+            val rows = decisions.map { d ->
+                DecisionRow(d.approval?.let { "**${gate.label(it)}** \u00b7 ${it.id}" } ?: d.id, if (d.ok) gate.statusChip(d.approval!!) else "Refused", d.ok, d.text.takeIf { !d.ok })
+            }
+            replyCard(conversation, decisionCardTree(rows, standingShown), text)
+        }
+        return label to decisions.filter { approve && it.ok }.map { it.id.lowercase() }
+    }
+
+    private suspend fun closeCard(conversation: Uuid, card: String, press: CardPress?, tree: ByteArray, fallback: String): Boolean {
+        val backend = cards ?: return false
+        return try {
+            val msg = press?.card?.takeIf { it.id.toString() == card } ?: recent(conversation).firstOrNull { it.id.toString() == card } ?: return false
+            editUi(backend, conversation, msg, tree, fallback, null)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("approval card $card not updated: ${e.message}")
+            false
+        }
+    }
+
+    // a card when this chat takes one, else the text
+    private suspend fun replyCard(conversation: Uuid, tree: ByteArray?, text: String) {
+        val backend = cards
+        if (backend != null && tree != null && backend.disclose(conversation, "").isBlank()) {
+            try {
+                sendUi(backend, conversation, tree, text, null)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("reply card not sent, sending text: ${e.message}")
+            }
+        }
+        safeReply(conversation, tagged(config.replyPrefix, text))
     }
 
     // the approve command never reaches the brain; this job wakes it to finish what it asked approval for

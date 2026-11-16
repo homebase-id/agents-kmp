@@ -739,6 +739,19 @@ compare case-insensitively and `twitter` is `x`. `revoke` drops every grant in t
 in a DM only as exactly `revoke` or `revoke <granted channel>`); `approvals` lists grants first. Grants persist in
 `approvals-grants.json` next to the approvals file and only come from this operator command, never from a brain tool.
 
+Cards: where the chat takes agent cards (no AI disclosure line, see `send_ui`), the request text is one card instead: the post
+name, channel and format chips (known channels by name, opaque ids shortened to 6 characters), the slides that decode as images
+(up to 10) inside the card, the caption as markdown in a preview block, link, first comment, PDFs with a page count, the
+files table (only when there are files) and three buttons: Approve, Approve always, Reject. Its fallback is the old text with
+the typed commands first. A post with more than 20 files, or a caption too long to show whole, goes out as text. A press is
+decided in code before the brain sees it: only when the action targets the card id recorded for that approval
+(`approvals.json` `card`) and its id is `approve.<id>`, `approve_always.<id>` or `reject.<id>`; it then runs the exact typed
+path (server-set sender, operator check, bot identity refused, hash check, grants, wake-up job). Stale, duplicate and own
+presses are dropped as for any card. After a decision (pressed or typed) the request card is edited to show the outcome with
+no buttons, and that is the only reply to a press; a superseded request's card says so. Other replies (`approve`, `reject`,
+`revoke`, `approvals`) are compact cards: a row per post with a status chip and the standing channels once; the list has
+Standing approvals, Pending and Recent. Without cards everything stays text.
+
 The approval is bound to a SHA-256 over every file in the dir (sorted by path) except `post.json`, plus the canonical JSON of
 `post.json`'s `text`, `channels`, `title`, `alt`, `slides`, `format`, `link` and `first_comment`. Other `post.json` fields
 (`approved_by`, `buffer`, ...) do not count, so the brain may record results there. If the hash changed since the request,

@@ -17,28 +17,28 @@ class WatchTest {
     private val self = ChatProtocol.ConversationWithYourselfId
 
     private fun trig(text: String, bot: Boolean = false, identity: String = "owner.example.com") =
-        shouldTrigger(text, Nickname("quagmire"), bot, identity)
+        shouldTrigger(text, Nickname("agent"), bot, identity)
 
     @Test
     fun nicknamePositives() {
-        assertTrue(trig("@quagmire ping"))
-        assertTrue(trig("hey @quagmire, ping"))
-        assertTrue(trig("hey @QUAGMIRE"))
-        assertTrue(trig("quagmire what's up"))
-        assertTrue(trig("  Quagmire, help"))
-        assertTrue(trig("ok\n@quagmire"))
-        assertTrue(trig("(@quagmire)"))
-        assertTrue(trig("quagmire"))
+        assertTrue(trig("@agent ping"))
+        assertTrue(trig("hey @agent, ping"))
+        assertTrue(trig("hey @AGENT"))
+        assertTrue(trig("agent what's up"))
+        assertTrue(trig("  Agent, help"))
+        assertTrue(trig("ok\n@agent"))
+        assertTrue(trig("(@agent)"))
+        assertTrue(trig("agent"))
     }
 
     @Test
     fun nicknameNegatives() {
-        assertFalse(trig("quagmireX hi"))
-        assertFalse(trig("@quagmireX hi"))
-        assertFalse(trig("hello quagmire"))
-        assertFalse(trig("xquagmire hi"))
-        assertFalse(trig("a@quagmire"))
-        assertFalse(trig("@quagmire_bot"))
+        assertFalse(trig("agentX hi"))
+        assertFalse(trig("@agentX hi"))
+        assertFalse(trig("hello agent"))
+        assertFalse(trig("xagent hi"))
+        assertFalse(trig("a@agent"))
+        assertFalse(trig("@agent_bot"))
         assertFalse(trig("hello there"))
         assertFalse(trig(""))
     }
@@ -52,15 +52,15 @@ class WatchTest {
     @Test
     fun botIdentityMentionTriggers() {
         assertTrue(trig("@owner.example.com hi", bot = true))
-        assertTrue(trig("@quagmire hi", bot = true))
+        assertTrue(trig("@agent hi", bot = true))
         assertFalse(trig("@other.example.com hi", bot = true))
     }
 
     @Test
     fun robotPrefixNeverTriggers() {
-        assertFalse(trig("🤖 you said quagmire"))
-        assertFalse(trig("🤖 @quagmire"))
-        assertFalse(trig("  🤖 pong @quagmire"))
+        assertFalse(trig("🤖 you said agent"))
+        assertFalse(trig("🤖 @agent"))
+        assertFalse(trig("  🤖 pong @agent"))
         assertFalse(trig("🤖 @owner.example.com", bot = true))
     }
 
@@ -72,9 +72,9 @@ class WatchTest {
     @Test
     fun allowlistRefusal() = runBlocking {
         val h = TestHarness(cfg())
-        assertEquals("skip: conversation not allowed", h.handle(msg("@quagmire hi", conv = Uuid.random())))
-        assertEquals("skip: author not allowed", h.handle(msg("@quagmire hi", author = OdinId("evil.example.com"))))
-        assertEquals("skip: author not allowed", h.handle(msg("@quagmire hi", author = null)))
+        assertEquals("skip: conversation not allowed", h.handle(msg("@agent hi", conv = Uuid.random())))
+        assertEquals("skip: author not allowed", h.handle(msg("@agent hi", author = OdinId("evil.example.com"))))
+        assertEquals("skip: author not allowed", h.handle(msg("@agent hi", author = null)))
         assertEquals("skip: no trigger", h.handle(msg("hello")))
         assertEquals(0, h.brainRuns)
         assertTrue(h.replies.isEmpty())
@@ -83,7 +83,7 @@ class WatchTest {
     @Test
     fun dedupe() = runBlocking {
         val h = TestHarness(cfg())
-        val m = msg("@quagmire hi")
+        val m = msg("@agent hi")
         assertEquals("replied", h.handle(m))
         assertEquals("seen", h.handle(m))
         assertEquals(listOf("🤖 pong"), h.replies)
@@ -144,18 +144,18 @@ class WatchTest {
     @Test
     fun failureAndSilenceThroughProcessor() = runBlocking {
         val failing = TestHarness(cfg(), outcome = BrainOutcome.Failed("exit 3"))
-        val m = msg("@quagmire x")
+        val m = msg("@agent x")
         failing.handle(m)
         failing.processor.handleAll(emptyList())
         assertEquals(listOf("🤖 failed: exit 3"), failing.replies)
         val silent = TestHarness(cfg(), outcome = BrainOutcome.Output("NO_REPLY\n"))
-        assertEquals("silent", silent.handle(msg("@quagmire x")))
+        assertEquals("silent", silent.handle(msg("@agent x")))
         assertTrue(silent.replies.isEmpty())
     }
 
     @Test
     fun promptIncludesTriggerAndLastTenTruncated() {
-        val trigger = msg("@quagmire " + "x".repeat(5000))
+        val trigger = msg("@agent " + "x".repeat(5000))
         val hist = List(15) { ChatMsg(Uuid.random(), self, owner, "m$it", it.toLong()) } + trigger
         val p = buildPrompt(listOf(trigger), hist)
         assertFalse(p.contains("m4]") || p.contains("] m4\n"))
@@ -166,7 +166,7 @@ class WatchTest {
     @Test
     fun coalescesTriggersPerConversation() = runBlocking {
         val h = TestHarness(cfg())
-        val ms = List(3) { ChatMsg(Uuid.random(), self, owner, "@quagmire q$it", it.toLong()) }
+        val ms = List(3) { ChatMsg(Uuid.random(), self, owner, "@agent q$it", it.toLong()) }
         h.processor.handleAll(ms)
         assertEquals(1, h.brainRuns)
         assertEquals(1, h.replies.size)
@@ -197,7 +197,7 @@ class WatchTest {
     @Test
     fun overCapIsSilent() = runBlocking {
         val h = TestHarness(cfg(), limiter = RunLimiter(null, 0, 100))
-        assertEquals("skip: rate limited", h.handle(msg("@quagmire hi")))
+        assertEquals("skip: rate limited", h.handle(msg("@agent hi")))
         assertEquals(0, h.brainRuns)
         assertTrue(h.replies.isEmpty())
     }
@@ -206,7 +206,7 @@ class WatchTest {
     fun failureRetriedOnceThenReportedAndProcessed() = runBlocking {
         val store = ProcessedStore(null)
         val h = TestHarness(cfg(), store, outcome = BrainOutcome.Failed("exit 3"))
-        val m = msg("@quagmire x")
+        val m = msg("@agent x")
         assertEquals("retry", h.handle(m))
         assertTrue(h.replies.isEmpty())
         assertFalse(m.id in store)
@@ -219,12 +219,12 @@ class WatchTest {
     @Test
     fun failureThenSuccessOnRetryAndSendFailureRetried() = runBlocking {
         val h = TestHarness(cfg(), outcomes = mutableListOf(BrainOutcome.Failed("x")), sendFailures = 0)
-        val m = msg("@quagmire x")
+        val m = msg("@agent x")
         assertEquals("retry", h.handle(m))
         assertEquals("replied", h.processor.handleAll(emptyList())[m.id])
         assertEquals(listOf("🤖 pong"), h.replies)
         val s = TestHarness(cfg(), sendFailures = 1)
-        val m2 = msg("@quagmire y")
+        val m2 = msg("@agent y")
         assertEquals("retry", s.handle(m2))
         assertEquals("replied", s.processor.handleAll(emptyList())[m2.id])
     }
@@ -249,7 +249,7 @@ class WatchTest {
     @Test
     fun botRepliesIntoTriggeringGroup() = runBlocking {
         val h = TestHarness(groupCfg())
-        assertEquals("replied", h.handle(msg("@quagmire hi", conv = group, author = OdinId("alice.example.com"))))
+        assertEquals("replied", h.handle(msg("@agent hi", conv = group, author = OdinId("alice.example.com"))))
         assertEquals(listOf(group), h.replyTargets)
         assertEquals(listOf("pong"), h.replies)
     }
@@ -257,7 +257,7 @@ class WatchTest {
     @Test
     fun plainGroupWithoutExplicitListingRefused() = runBlocking {
         val h = TestHarness(delegateCfg(listed = false))
-        assertEquals("skip: conversation not allowed", h.handle(msg("@quagmire hi", conv = group, author = alice)))
+        assertEquals("skip: conversation not allowed", h.handle(msg("@agent hi", conv = group, author = alice)))
         assertEquals(0, h.brainRuns)
         assertTrue(h.replies.isEmpty())
     }
@@ -282,10 +282,10 @@ class WatchTest {
     fun plainProfileKeepsOwnerOnlyNoGroupSendNoAway() = runBlocking {
         val flag = AwayFlag(null)
         val h = TestHarness(plainCfg(), away = flag)
-        assertEquals("skip: author not allowed", h.handle(msg("@quagmire hi", conv = group, author = alice)))
+        assertEquals("skip: author not allowed", h.handle(msg("@agent hi", conv = group, author = alice)))
         assertFalse(plainCfg().allowlist.allowsSend(group))
-        assertEquals("skip: send not permitted in this conversation", h.handle(msg("@quagmire hi", conv = group, author = owner)))
-        assertEquals("replied", h.handle(msg("@quagmire away")))
+        assertEquals("skip: send not permitted in this conversation", h.handle(msg("@agent hi", conv = group, author = owner)))
+        assertEquals("replied", h.handle(msg("@agent away")))
         assertFalse(flag.on)
         assertEquals(0, h.brainRuns.minus(1))
     }
@@ -310,9 +310,9 @@ class WatchTest {
         val file = File.createTempFile("away", "").apply { delete(); deleteOnExit() }
         val flag = AwayFlag(file)
         val h = TestHarness(delegateCfg(), away = flag)
-        assertEquals("away on", h.handle(msg("@Quagmire AWAY")))
+        assertEquals("away on", h.handle(msg("@Agent AWAY")))
         assertTrue(flag.on && file.exists() && AwayFlag(file).on)
-        assertEquals("away off", h.handle(msg("@quagmire back")))
+        assertEquals("away off", h.handle(msg("@agent back")))
         assertFalse(flag.on || file.exists())
         assertEquals(listOf("$BOT_PREFIX away on", "$BOT_PREFIX away off"), h.replies)
         assertEquals(0, h.brainRuns)
@@ -330,7 +330,7 @@ class WatchTest {
         assertEquals(listOf(group), h.replyTargets)
         assertTrue(h.prompts.single().contains("is away"))
         flag.on = false
-        assertEquals("replied", h.handle(msg("@quagmire hi", conv = group, author = alice)))
+        assertEquals("replied", h.handle(msg("@agent hi", conv = group, author = alice)))
         assertFalse(h.prompts.last().contains("is away"))
     }
 
@@ -338,7 +338,7 @@ class WatchTest {
     fun nicknameSummonWhileAwayGetsAwayGuidance() = runBlocking {
         val flag = awayFlag().also { it.on = true }
         val h = TestHarness(delegateCfg(), away = flag)
-        assertEquals("replied", h.handle(msg("@quagmire hi", conv = group, author = alice)))
+        assertEquals("replied", h.handle(msg("@agent hi", conv = group, author = alice)))
         assertTrue(h.prompts.single().contains("is away"))
         assertTrue(h.prompts.single().contains(NO_REPLY))
     }
@@ -347,7 +347,7 @@ class WatchTest {
     fun ownMessagesInGroupIgnoredEvenWhenAway() = runBlocking {
         val flag = awayFlag().also { it.on = true }
         val h = TestHarness(delegateCfg(), away = flag)
-        assertEquals("skip: own message", h.handle(msg("@quagmire @owner.example.com hi", conv = group, author = owner)))
+        assertEquals("skip: own message", h.handle(msg("@agent @owner.example.com hi", conv = group, author = owner)))
         assertEquals(0, h.brainRuns)
     }
 
@@ -355,16 +355,16 @@ class WatchTest {
     fun noteToSelfStaysOwnerOnlyAndAwayMentionIgnoredThere() = runBlocking {
         val flag = awayFlag().also { it.on = true }
         val h = TestHarness(delegateCfg(), away = flag)
-        assertEquals("skip: author not allowed", h.handle(msg("@quagmire hi", author = alice)))
+        assertEquals("skip: author not allowed", h.handle(msg("@agent hi", author = alice)))
         assertEquals("skip: no trigger", h.handle(msg("note @owner.example.com")))
     }
 
     @Test
     fun awayCommandOnlyFromOwnerInNoteToSelfExact() {
-        assertEquals(true, awayCommand(" @quagmire  away ", "quagmire"))
-        assertEquals(false, awayCommand("@QUAGMIRE Back", "quagmire"))
-        assertNull(awayCommand("@quagmire away please", "quagmire"))
-        assertNull(awayCommand("@quagmire", "quagmire"))
+        assertEquals(true, awayCommand(" @agent  away ", "agent"))
+        assertEquals(false, awayCommand("@AGENT Back", "agent"))
+        assertNull(awayCommand("@agent away please", "agent"))
+        assertNull(awayCommand("@agent", "agent"))
     }
 
     @Test
@@ -390,7 +390,7 @@ class WatchTest {
         val h = TestHarness(cfg())
         val old = ChatMsg(Uuid.random(), self, owner, "hello", 1L)
         assertEquals("skip: no trigger", h.processor.handleAll(listOf(old))[old.id])
-        val late = ChatMsg(Uuid.random(), self, owner, "@quagmire ping", 2L)
+        val late = ChatMsg(Uuid.random(), self, owner, "@agent ping", 2L)
         val second = h.processor.handleAll(listOf(old, late))
         assertEquals("seen", second[old.id])
         assertEquals("replied", second[late.id])

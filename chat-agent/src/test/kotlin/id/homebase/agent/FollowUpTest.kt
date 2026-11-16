@@ -28,7 +28,7 @@ class FollowUpTest {
         ChatMsg(Uuid.random(), conversation, who, text, ++n, sender = who)
 
     private suspend fun TestHarness.opened(who: OdinId = rando) {
-        assertEquals("replied", handle(msg(who, "@quagmire hi")))
+        assertEquals("replied", handle(msg(who, "@agent hi")))
     }
 
     private fun followUpPrompt(prompt: String) = "just talking to you" in prompt && "output exactly PASS" in prompt
@@ -126,7 +126,7 @@ class FollowUpTest {
         val h = harness()
         h.opened()
         h.outcome = BrainOutcome.Output("PASS")
-        h.handleAll(listOf(msg(rando, "more"), msg(rando, "@quagmire answer please")))
+        h.handleAll(listOf(msg(rando, "more"), msg(rando, "@agent answer please")))
         assertEquals(2, h.brainRuns)
         assertTrue(!followUpPrompt(h.prompts.last()))
         assertEquals(2, h.sends.size)

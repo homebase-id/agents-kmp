@@ -54,7 +54,7 @@ class PlainVoiceTest {
         val cfg = parseConfig("", owner, "me")
         assertEquals(BOT_PREFIX, cfg.replyPrefix)
         val h = H(cfg, owner.toString())
-        assertEquals("replied", h.handle(ChatMsg(Uuid.random(), self, owner, "@quagmire hi", 1L)))
+        assertEquals("replied", h.handle(ChatMsg(Uuid.random(), self, owner, "@agent hi", 1L)))
         assertEquals(listOf("🤖 pong"), h.replies)
         val group = Uuid.random()
         val me = parseConfig("allowConversations=$group", owner, "me").allowlist

@@ -432,7 +432,7 @@ class ChatToolsTest {
         return TestHarness(config, identity = "bot.example.com", jobs = jobs, brainFn = { _, _, _ -> brainFn(current!!) }, leaseFor = { _, tier, _ -> lease(backend, tier).also { current = it } })
     }
 
-    private fun trigger(text: String = "@quagmire hi", sender: OdinId = owner) = ChatMsg(Uuid.random(), self, sender, text, System.currentTimeMillis(), sender = sender)
+    private fun trigger(text: String = "@agent hi", sender: OdinId = owner) = ChatMsg(Uuid.random(), self, sender, text, System.currentTimeMillis(), sender = sender)
 
     private fun sendVia(lease: ToolLease, text: String) = call(lease.token, "send_message", buildJsonObject { put("text", text) })
 

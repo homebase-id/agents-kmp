@@ -135,7 +135,7 @@ class ConfigTest {
     @Test
     fun configDefaultsAndOverrides() {
         val d = parseConfig("", owner)
-        assertEquals("quagmire", d.nickname)
+        assertEquals("agent", d.nickname)
         assertEquals(DEFAULT_BRAIN, d.brain.command)
         assertFalse(d.bot)
         assertEquals(setOf(self), d.allowlist.conversationIds)

@@ -271,7 +271,7 @@ class SchedulesTest {
     fun aRunningChatJobDoesNotHoldUpAScheduledRun() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         val r = rig { p -> if ("Scheduled task" in p) BrainOutcome.Output("scheduled done") else { gate.await(); BrainOutcome.Output("chat done") } }
-        r.say(room, op, "@quagmire long task")
+        r.say(room, op, "@agent long task")
         until("chat started") { r.started.isNotEmpty() }
         r.store.create(room, op.toString(), "every 30m", "x")
         r.advance(31 * 60_000L)
@@ -294,7 +294,7 @@ class SchedulesTest {
         r.harness.processor.fireDue()
         assertEquals(1, r.started.size)
         assertTrue(r.harness.logs.any { it.contains("schedule ${s.id} skipped") && it.contains("still running") })
-        r.say(room, op, "@quagmire quick one")
+        r.say(room, op, "@agent quick one")
         until("chat answered while the scheduled run is still going") { "chat done" in r.harness.replies }
         gate.complete(Unit)
     }
@@ -315,7 +315,7 @@ class SchedulesTest {
         clock += 31 * 60_000L
         h.processor.fireDue()
         until("scheduled reply") { "schedule brain" in h.replies }
-        h.handle(ChatMsg(Uuid.random(), room, op, "@quagmire hi", clock, sender = op))
+        h.handle(ChatMsg(Uuid.random(), room, op, "@agent hi", clock, sender = op))
         until("chat reply") { "operator brain" in h.replies }
     }
 
@@ -331,17 +331,17 @@ class SchedulesTest {
         val r = rig()
         val mine = r.store.create(room, op.toString(), "daily 09:00", "standup")
         val theirs = r.store.create(room2, rando.toString(), "daily 10:00", "elsewhere")
-        assertEquals("schedule schedules", r.say(room, op, "@quagmire schedules"))
+        assertEquals("schedule schedules", r.say(room, op, "@agent schedules"))
         val listing = r.harness.replies.last()
         assertTrue(listing.contains(mine.id) && listing.contains("standup") && !listing.contains(theirs.id), listing)
-        r.say(room, other, "@quagmire unschedule ${theirs.id}")
+        r.say(room, other, "@agent unschedule ${theirs.id}")
         assertTrue(r.harness.replies.last().contains("no schedule"))
         assertEquals(1, r.store.list(room2).size)
-        r.say(room, other, "@quagmire unschedule ${mine.id}")
+        r.say(room, other, "@agent unschedule ${mine.id}")
         assertTrue(r.store.list(room).isEmpty())
         assertEquals(0, r.started.size)
 
-        val result = r.say(room2, rando, "@quagmire schedules")
+        val result = r.say(room2, rando, "@agent schedules")
         assertFalse(result.startsWith("schedule"), result)
         assertTrue(r.store.list(room2).size == 1)
     }

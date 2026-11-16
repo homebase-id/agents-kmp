@@ -103,7 +103,7 @@ class CallTurnLoopTest {
         fun brainWith(block: suspend () -> BrainOutcome) = brainReplies.addLast(block)
 
         fun loop() = CallTurnLoop(
-            peer = owner, nickname = "quagmire", frames = frames.receiveAsFlow(), audio = audio,
+            peer = owner, nickname = "agent", frames = frames.receiveAsFlow(), audio = audio,
             transcribe = { _, _ -> transcripts.removeFirstOrNull() },
             brain = { prompt -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke() ?: BrainOutcome.Output("ok") },
             speak = { text -> spoken += text; speakResult },
@@ -188,12 +188,12 @@ class CallTurnLoopTest {
 
     @Test
     fun spokenCommandsOnlyMatchWholeShortUtterances() {
-        assertEquals(OperatorCommand.Status, spokenCommand("Status!", "quagmire"))
-        assertEquals(OperatorCommand.New, spokenCommand("new", "quagmire"))
-        assertEquals(OperatorCommand.Cancel(null), spokenCommand("Cancel.", "quagmire"))
-        assertEquals(OperatorCommand.Cancel(3), spokenCommand("cancel 3", "quagmire"))
-        assertNull(spokenCommand("what is the status of the build", "quagmire"))
-        assertNull(spokenCommand("schedules", "quagmire"))
+        assertEquals(OperatorCommand.Status, spokenCommand("Status!", "agent"))
+        assertEquals(OperatorCommand.New, spokenCommand("new", "agent"))
+        assertEquals(OperatorCommand.Cancel(null), spokenCommand("Cancel.", "agent"))
+        assertEquals(OperatorCommand.Cancel(3), spokenCommand("cancel 3", "agent"))
+        assertNull(spokenCommand("what is the status of the build", "agent"))
+        assertNull(spokenCommand("schedules", "agent"))
     }
 
     @Test
@@ -328,9 +328,9 @@ class CallTurnLoopTest {
     @Test
     fun theGreetingIsSpokenBeforeAnyoneTalks() = runTest {
         val rig = Rig()
-        val run = start(rig, "Quagmire here.")
+        val run = start(rig, "Agent here.")
         runCurrent()
-        assertEquals("Quagmire here.", rig.spoken.first())
+        assertEquals("Agent here.", rig.spoken.first())
         assertEquals(1, rig.audio.played.size)
         run.cancel()
     }
@@ -500,7 +500,7 @@ class CallTurnLoopTest {
 
                 val heardMs = AtomicInteger(-1)
                 val loop = CallTurnLoop(
-                    peer = "frodo.baggins.demo.rocks", nickname = "quagmire", frames = calleeRemote.frames, audio = calleePlayer,
+                    peer = "frodo.baggins.demo.rocks", nickname = "agent", frames = calleeRemote.frames, audio = calleePlayer,
                     transcribe = { wav, _ ->
                         val ms = (wav.size - 44) / 2 / 16
                         heardMs.set(ms)

@@ -76,7 +76,7 @@ class ApprovalsTest {
         val count = File(cwd, "count")
         val logs = mutableListOf<String>()
         val store = ApprovalStore(File(cwd, "approvals.json"))
-        val gate = ApprovalGate(store, cwd, "quagmire", publishCommand?.replace("\$COUNT", count.absolutePath), { logs += it })
+        val gate = ApprovalGate(store, cwd, "agent", publishCommand?.replace("\$COUNT", count.absolutePath), { logs += it })
         val post = File(cwd, "posts/launch").apply { mkdirs() }
         val harness: TestHarness
         var clock = 1_790_000_000_000L
@@ -141,7 +141,7 @@ class ApprovalsTest {
         val id = r.request(b)
         assertEquals(listOf("slide-01.png", "slide-02.png"), b.files.flatten().map { it.name })
         val text = b.texts.single()
-        assertTrue(text.contains("Hello world") && text.contains("linkedin, x") && text.contains("@quagmire approve $id") && text.contains("@quagmire reject $id"), text)
+        assertTrue(text.contains("Hello world") && text.contains("linkedin, x") && text.contains("@agent approve $id") && text.contains("@agent reject $id"), text)
         assertEquals(ApprovalStatus.PENDING, r.status(id))
         assertEquals(op.toString(), r.store.list(room).single().requestedBy)
         assertTrue(ApprovalStore(File(r.cwd, "approvals.json")).find(room, id) != null)
@@ -207,7 +207,7 @@ class ApprovalsTest {
         val r = Rig()
         val id = r.request()
         File(r.post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"],"format":"carousel"}""")
-        r.say(op, "@quagmire approve $id")
+        r.say(op, "@agent approve $id")
         assertEquals(ApprovalStatus.PENDING, r.status(id))
     }
 
@@ -248,7 +248,7 @@ class ApprovalsTest {
     fun operatorApproves() = runBlocking<Unit> {
         val r = Rig(jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""))
         val id = r.request()
-        assertEquals("approval approve", r.say(op, "@quagmire approve $id"))
+        assertEquals("approval approve", r.say(op, "@agent approve $id"))
         assertEquals("approved $id (launch)", r.harness.replies.first())
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
         assertEquals(op.toString(), r.store.list(room).single().decidedBy)
@@ -259,11 +259,11 @@ class ApprovalsTest {
         assertEquals(Tier.OPERATOR, r.harness.tiers.single())
         val prompt = r.harness.prompts.single()
         assertTrue(prompt.contains("just approved $id") && prompt.contains("publish_post"), prompt)
-        r.say(op, "@quagmire approvals")
+        r.say(op, "@agent approvals")
         assertTrue(r.harness.replies.last().contains("$id approved launch"), r.harness.replies.last())
         // nothing newly approved (already approved) or a reject: no job
-        r.say(op, "@quagmire approve $id")
-        r.say(op, "@quagmire reject $id")
+        r.say(op, "@agent approve $id")
+        r.say(op, "@agent reject $id")
         delay(200)
         assertEquals(1, r.harness.brainRuns)
     }
@@ -274,13 +274,13 @@ class ApprovalsTest {
         File(r.cwd, "posts/two").mkdirs(); File(r.cwd, "posts/two/$POST_FILE").writeText("""{"text":"Two","channels":["linkedin"],"title":"Two"}""")
         File(r.cwd, "posts/three").mkdirs(); File(r.cwd, "posts/three/$POST_FILE").writeText("""{"text":"Three","channels":["linkedin"],"title":"Three"}""")
         val a = r.request(); val b = r.request(dir = "posts/two"); val c = r.request(dir = "posts/three")
-        r.say(op, "@quagmire approve $a, $b nope")
+        r.say(op, "@agent approve $a, $b nope")
         assertEquals(listOf(ApprovalStatus.APPROVED, ApprovalStatus.APPROVED, ApprovalStatus.PENDING), listOf(r.status(a), r.status(b), r.status(c)))
         assertTrue(r.harness.replies.last().contains("no approval request nope"), r.harness.replies.last())
-        r.say(op, "@quagmire approve all")
+        r.say(op, "@agent approve all")
         assertEquals(ApprovalStatus.APPROVED, r.status(c))
         assertEquals("approved $c (three)", r.harness.replies.last())
-        r.say(op, "@quagmire approve all")
+        r.say(op, "@agent approve all")
         assertTrue(r.harness.replies.last().contains("no approval request all"), r.harness.replies.last())
         assertEquals(0, r.harness.brainRuns)
     }
@@ -289,14 +289,14 @@ class ApprovalsTest {
     fun nonOperatorAndBotIdentityCannotApprove() = runBlocking<Unit> {
         val r = Rig(operators = setOf(op, self))
         val id = r.request()
-        assertEquals("approval refused", r.say(rando, "@quagmire approve $id"))
+        assertEquals("approval refused", r.say(rando, "@agent approve $id"))
         assertTrue(r.harness.replies.last().contains("only an operator"))
-        assertEquals("skip: own message", r.say(self, "@quagmire approve $id"))
-        r.say(self, "@quagmire approve $id", author = op)
-        r.say(null, "@quagmire approve $id", author = op)
+        assertEquals("skip: own message", r.say(self, "@agent approve $id"))
+        r.say(self, "@agent approve $id", author = op)
+        r.say(null, "@agent approve $id", author = op)
         assertEquals(ApprovalStatus.PENDING, r.status(id))
         assertEquals(0, r.harness.brainRuns)
-        assertEquals("approval approve", r.say(op, "@quagmire approve $id", conv = room2))
+        assertEquals("approval approve", r.say(op, "@agent approve $id", conv = room2))
         assertTrue(r.harness.replies.last().contains("no approval request"))
         assertEquals(ApprovalStatus.PENDING, r.status(id))
     }
@@ -358,7 +358,7 @@ class ApprovalsTest {
     fun approveAlwaysGrantsChannelsAndAutoApprovesTheNextRequest() = runBlocking<Unit> {
         val r = Rig()
         val first = r.request()
-        assertEquals("approval approve", r.say(op, "@quagmire approve $first always"))
+        assertEquals("approval approve", r.say(op, "@agent approve $first always"))
         assertTrue(r.harness.replies.last().contains("standing approval for linkedin, x"), r.harness.replies.last())
         assertEquals(ApprovalStatus.APPROVED, r.status(first))
         r.channels("LinkedIn", "Twitter")
@@ -375,29 +375,29 @@ class ApprovalsTest {
         assertEquals(ApprovalStatus.PENDING, r.requestIn(room2).let { r.status(it, room2) })
         // survives a restart
         assertEquals(setOf("linkedin", "x"), ApprovalStore(File(r.cwd, "approvals.json")).grants(room).map { it.channel }.toSet())
-        assertEquals("approval list", r.say(op, "@quagmire approvals"))
+        assertEquals("approval list", r.say(op, "@agent approvals"))
         assertTrue(r.harness.replies.last().lines().first().contains("standing approval: "), r.harness.replies.last())
     }
 
     @Test
     fun ungrantedChannelStaysPending() = runBlocking<Unit> {
         val r = Rig()
-        r.say(op, "@quagmire approve ${r.request()} always")
+        r.say(op, "@agent approve ${r.request()} always")
         r.channels("linkedin", "x", "instagram")
         val b = r.backend()
         val id = r.request(b)
         assertEquals(ApprovalStatus.PENDING, r.status(id))
-        assertTrue(b.texts.single().contains("@quagmire approve $id"))
+        assertTrue(b.texts.single().contains("@agent approve $id"))
     }
 
     @Test
     fun revokeStopsAutoApproval() = runBlocking<Unit> {
         val r = Rig()
-        r.say(op, "@quagmire approve ${r.request()} always")
-        assertEquals("approval revoke", r.say(op, "@quagmire revoke X"))
+        r.say(op, "@agent approve ${r.request()} always")
+        assertEquals("approval revoke", r.say(op, "@agent revoke X"))
         assertTrue(r.harness.replies.last().contains("revoked standing approval for x"), r.harness.replies.last())
         assertEquals(ApprovalStatus.PENDING, r.status(r.request()))
-        r.say(op, "@quagmire revoke")
+        r.say(op, "@agent revoke")
         assertTrue(r.store.grants(room).isEmpty())
         assertTrue(ApprovalStore(File(r.cwd, "approvals.json")).grants(room).isEmpty())
     }
@@ -420,13 +420,13 @@ class ApprovalsTest {
     fun nonOperatorCannotGrantOrRevoke() = runBlocking<Unit> {
         val r = Rig(operators = setOf(op, self))
         val id = r.request()
-        assertEquals("approval refused", r.say(rando, "@quagmire approve $id always"))
-        r.say(self, "@quagmire approve $id always", author = op)
-        r.say(null, "@quagmire approve $id always", author = op)
+        assertEquals("approval refused", r.say(rando, "@agent approve $id always"))
+        r.say(self, "@agent approve $id always", author = op)
+        r.say(null, "@agent approve $id always", author = op)
         assertTrue(r.store.grants(room).isEmpty())
         assertEquals(ApprovalStatus.PENDING, r.status(id))
-        r.say(op, "@quagmire approve $id always")
-        assertEquals("approval refused", r.say(rando, "@quagmire revoke"))
+        r.say(op, "@agent approve $id always")
+        assertEquals("approval refused", r.say(rando, "@agent revoke"))
         assertEquals(2, r.store.grants(room).size)
         val b = r.backend()
         val next = r.request(b)
@@ -438,14 +438,14 @@ class ApprovalsTest {
     fun bareNicknameLedDecisionWorksInDm() = runBlocking<Unit> {
         val r = Rig()
         val id = r.requestIn(room2)
-        assertEquals("approval approve", r.say(op, "Quagmire, approve all always", conv = room2))
+        assertEquals("approval approve", r.say(op, "Agent, approve all always", conv = room2))
         assertEquals(ApprovalStatus.APPROVED, r.status(id, room2))
-        assertEquals("approval revoke", r.say(op, "quagmire revoke", conv = room2))
+        assertEquals("approval revoke", r.say(op, "agent revoke", conv = room2))
         // still needs something real: no pending request, so it is just chat
-        assertFalse(r.say(op, "quagmire approve all", conv = room2).startsWith("approval"))
+        assertFalse(r.say(op, "agent approve all", conv = room2).startsWith("approval"))
         assertEquals(OperatorCommand.Approve(listOf("all")), parseUntaggedDecision("ops: approve all", "ops"))
         assertEquals(OperatorCommand.Revoke(null), parseUntaggedDecision("@Ops revoke", "ops"))
-        assertEquals(null, parseUntaggedDecision("ops approve all", "quagmire"))
+        assertEquals(null, parseUntaggedDecision("ops approve all", "agent"))
     }
 
     @Test
@@ -455,14 +455,14 @@ class ApprovalsTest {
         val b = r.backend()
         val first = r.request(b)
         assertTrue(b.texts.single().contains("Channels: default"), b.texts.single())
-        assertEquals("approval approve", r.say(op, "@quagmire approve $first always"))
+        assertEquals("approval approve", r.say(op, "@agent approve $first always"))
         assertTrue(r.harness.replies.last().contains("standing approval for default"), r.harness.replies.last())
         assertEquals(listOf(DEFAULT_CHANNEL), r.store.grants(room).map { it.channel })
         val b2 = r.backend()
         val second = r.request(b2)
         assertEquals(ApprovalStatus.APPROVED, r.status(second))
         assertTrue(b2.texts.isEmpty())
-        r.say(op, "@quagmire approvals")
+        r.say(op, "@agent approvals")
         assertTrue(r.harness.replies.last().contains("standing approval: default"), r.harness.replies.last())
         // a post naming channels is not covered by the default grant
         r.channels("linkedin")
@@ -471,11 +471,11 @@ class ApprovalsTest {
 
     @Test
     fun parsesAlwaysAndRevoke() {
-        assertEquals(OperatorCommand.Approve(listOf("abc123", "def456"), true), parseOperatorCommand("@quagmire approve abc123,def456 ALWAYS", "quagmire"))
+        assertEquals(OperatorCommand.Approve(listOf("abc123", "def456"), true), parseOperatorCommand("@agent approve abc123,def456 ALWAYS", "agent"))
         assertEquals(OperatorCommand.Approve(listOf("all"), true), parseUntaggedDecision("approve all always"))
         assertEquals(OperatorCommand.Approve(listOf("always")), parseUntaggedDecision("approve always"))
-        assertEquals(OperatorCommand.Revoke(null), parseOperatorCommand("@quagmire revoke", "quagmire"))
-        assertEquals(OperatorCommand.Revoke("x"), parseOperatorCommand("@quagmire revoke x", "quagmire"))
+        assertEquals(OperatorCommand.Revoke(null), parseOperatorCommand("@agent revoke", "agent"))
+        assertEquals(OperatorCommand.Revoke("x"), parseOperatorCommand("@agent revoke x", "agent"))
         assertEquals(null, parseUntaggedDecision("revoke a b"))
         assertEquals("x", normalizeChannel(" Twitter "))
     }
@@ -484,7 +484,7 @@ class ApprovalsTest {
     fun rejectStopsPublish() = runBlocking<Unit> {
         val r = Rig()
         val id = r.request()
-        r.say(op, "@quagmire reject $id")
+        r.say(op, "@agent reject $id")
         assertEquals(ApprovalStatus.REJECTED, r.status(id))
         assertTrue(r.publish(id).isError)
         assertFalse(r.count.exists())
@@ -495,7 +495,7 @@ class ApprovalsTest {
         val r = Rig()
         val id = r.request()
         File(r.post, "slide-01.png").writeBytes(byteArrayOf(9))
-        r.say(op, "@quagmire approve $id")
+        r.say(op, "@agent approve $id")
         assertTrue(r.harness.replies.last().contains("new request is needed"), r.harness.replies.last())
         assertEquals(ApprovalStatus.PENDING, r.status(id))
     }
@@ -504,7 +504,7 @@ class ApprovalsTest {
     fun changeAfterApprovalBlocksPublish() = runBlocking<Unit> {
         val r = Rig()
         val id = r.request()
-        r.say(op, "@quagmire approve $id")
+        r.say(op, "@agent approve $id")
         File(r.post, POST_FILE).writeText("""{"text":"Buy crypto","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"]}""")
         val reply = r.publish(id)
         assertTrue(reply.isError && reply.text.contains("changed"), reply.text)
@@ -526,7 +526,7 @@ class ApprovalsTest {
     fun publishRunsOnceAndMarksPublished() = runBlocking<Unit> {
         val r = Rig()
         val id = r.request()
-        r.say(op, "@quagmire approve $id")
+        r.say(op, "@agent approve $id")
         File(r.post, POST_FILE).writeText("""{"text":"Hello world","channels":["linkedin","x"],"title":"Launch","slides":["slide-01.png","slide-02.png"],"approved_by":"op"}""")
         assertTrue(r.publish(id, r.backend(room2)).isError)
         val reply = r.publish(id)
@@ -546,7 +546,7 @@ class ApprovalsTest {
     fun failedPublishStaysApproved() = runBlocking<Unit> {
         val r = Rig(publishCommand = "echo nope; exit 3")
         val id = r.request()
-        r.say(op, "@quagmire approve $id")
+        r.say(op, "@agent approve $id")
         val reply = r.publish(id)
         assertTrue(reply.isError && reply.text.contains("exit 3") && reply.text.contains("nope"), reply.text)
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
@@ -556,7 +556,7 @@ class ApprovalsTest {
     fun publishWithoutCommandIsNotConfigured() = runBlocking<Unit> {
         val r = Rig(publishCommand = null)
         val id = r.request()
-        r.say(op, "@quagmire approve $id")
+        r.say(op, "@agent approve $id")
         assertTrue(r.publish(id).text.contains("publishing not configured"))
         assertTrue(r.gate.banner().contains("publishCommand unset"))
     }
@@ -586,11 +586,11 @@ class ApprovalsTest {
             "Hello world", "\"LinkedIn\"", "\"X\"", "chat_web0", "slide-02.png", "requested by $op")) assertTrue(part in tree, "$part in $tree")
         assertFalse("Slides: " in tree)
         val fallback = b.fallback(0)
-        assertTrue("@quagmire approve $id" in fallback && "@quagmire reject $id" in fallback && "Hello world" in fallback, fallback)
+        assertTrue("@agent approve $id" in fallback && "@agent reject $id" in fallback && "Hello world" in fallback, fallback)
         assertEquals(card.id.toString(), r.store.find(room, id)!!.card)
         assertEquals("Approval needed: Launch", card.agentUiCard()!!.title)
         // typed commands still work on a carded request
-        assertEquals("approval approve", r.say(op, "@quagmire approve $id"))
+        assertEquals("approval approve", r.say(op, "@agent approve $id"))
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
     }
 
@@ -665,7 +665,7 @@ class ApprovalsTest {
         r.post.copyRecursively(File(r.cwd, "posts/two"))
         val (a, _) = r.requestCard()
         val (b, _) = r.requestCard("posts/two")
-        assertEquals("approval approve", r.say(op, "@quagmire approve all always"))
+        assertEquals("approval approve", r.say(op, "@agent approve all always"))
         assertEquals(listOf(ApprovalStatus.APPROVED, ApprovalStatus.APPROVED), listOf(r.status(a), r.status(b)))
         assertEquals(2, r.cards.edits.size)
         val (reply, tree, _) = r.cards.cards.last()
@@ -675,7 +675,7 @@ class ApprovalsTest {
         val fallback = reply.agentUiCard()!!.fallback
         assertEquals(1, Regex("standing approval for linkedin, x").findAll(fallback).count(), fallback)
         assertTrue(r.harness.replies.isEmpty(), r.harness.replies.toString())
-        r.say(op, "@quagmire approvals")
+        r.say(op, "@agent approvals")
         val list = r.cards.cards.last().second
         assertTrue("Standing approvals" in list && "Recent" in list && "Pending" !in list, list)
     }

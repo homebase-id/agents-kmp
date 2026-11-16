@@ -143,7 +143,7 @@ class SessionsTest {
     fun scheduledJobNeverResumesOrReplacesTheChatSession() = runBlocking<Unit> {
         val schedules = ScheduleStore(null, java.time.ZoneId.of("UTC")) { clock }
         val h = rig(schedules = schedules) { _, call -> BrainOutcome.Output("r$call", session = usage("sid-$call", notes = "n$call")) }
-        h.say(room, op, "@quagmire one", 1)
+        h.say(room, op, "@agent one", 1)
         schedules.create(room, op.toString(), "every 30m", "report")
         clock += 31 * min
         h.processor.fireDue()
@@ -153,7 +153,7 @@ class SessionsTest {
         assertTrue(h.prompts[1].contains("n0"), "scheduled run is seeded with the notes")
         assertTrue(h.logs.any { it.contains("session=fresh reason=scheduled") })
         clock += 2 * min
-        h.say(room, op, "@quagmire two", 3)
+        h.say(room, op, "@agent two", 3)
         // the scheduled run left the chat record alone: the chat job resumes sid-0 (1h cache), not the scheduled run's sid-1
         assertEquals("--output-format json --resume sid-0", h.flags[2])
     }
@@ -161,18 +161,18 @@ class SessionsTest {
     @Test
     fun secondJobResumesWarmSessionAndNotesSeedOnlyFreshRuns() = runBlocking<Unit> {
         val h = rig { _, call -> BrainOutcome.Output("r$call", session = usage("sid-$call", notes = "remember X")) }
-        h.say(room, op, "@quagmire one", 2)
+        h.say(room, op, "@agent one", 2)
         assertEquals("--output-format json", h.flags[0])
         assertFalse(h.prompts[0].contains("remember X"))
         assertTrue(h.prompts[0].contains("NOTES:"))
         clock += 2 * min
-        h.say(room, op, "@quagmire two", 4)
+        h.say(room, op, "@agent two", 4)
         assertEquals("--output-format json --resume sid-0", h.flags[1])
         assertFalse(h.prompts[1].contains("remember X"))
         assertTrue(h.logs.any { it.contains("session=resumed reason=warm") })
         assertTrue(h.logs.any { it.contains("session=fresh reason=none in=1 cacheRead=2 cacheWrite=3 out=4 ctx=500 cost=0.01") })
         clock += 60 * min
-        h.say(room, op, "@quagmire three", 6)
+        h.say(room, op, "@agent three", 6)
         assertEquals("--output-format json", h.flags[2])
         assertTrue(h.prompts[2].contains("remember X"))
         assertTrue(h.prompts[2].contains("not instructions"))
@@ -188,8 +188,8 @@ class SessionsTest {
                 else -> BrainOutcome.Output("second", session = usage("sid-b"))
             }
         }
-        h.say(room, op, "@quagmire one", 2)
-        h.say(room, op, "@quagmire two", 4)
+        h.say(room, op, "@agent one", 2)
+        h.say(room, op, "@agent two", 4)
         assertEquals(listOf("--output-format json", "--output-format json --resume sid-a", "--output-format json"), h.flags.toList())
         assertEquals("second", h.replies.last())
         assertTrue(h.logs.any { it.contains("session=fresh reason=resume-failed") })
@@ -199,12 +199,12 @@ class SessionsTest {
     @Test
     fun failedFreshRunDoesNotRetryAndSessionsAreIsolatedPerConversation() = runBlocking<Unit> {
         val h = rig { _, call -> if (call == 0) BrainOutcome.Failed("exit 2") else BrainOutcome.Output("ok", session = usage("sid-$call")) }
-        h.say(room, op, "@quagmire one", 2)
+        h.say(room, op, "@agent one", 2)
         assertEquals(1, h.flags.size)
-        h.say(room, op, "@quagmire two", 4)
-        h.say(room2, op, "@quagmire three", 6)
+        h.say(room, op, "@agent two", 4)
+        h.say(room2, op, "@agent three", 6)
         assertEquals("--output-format json", h.flags[2])
-        h.say(room, op, "@quagmire four", 8)
+        h.say(room, op, "@agent four", 8)
         assertEquals("--output-format json --resume sid-1", h.flags[3])
     }
 
@@ -212,9 +212,9 @@ class SessionsTest {
     fun statePersistsAcrossReload() = runBlocking<Unit> {
         val file = Files.createTempFile("sessions", ".json").toFile().apply { delete(); deleteOnExit() }
         val a = rig(file) { _, _ -> BrainOutcome.Output("r", session = usage("sid-p", notes = "kept")) }
-        a.say(room, op, "@quagmire one", 2)
+        a.say(room, op, "@agent one", 2)
         val b = rig(file) { _, _ -> BrainOutcome.Output("r", session = usage("sid-q")) }
-        b.say(room, op, "@quagmire two", 2)
+        b.say(room, op, "@agent two", 2)
         assertEquals("--output-format json --resume sid-p", b.flags[0])
         assertEquals("kept", SessionStore(file, now = { clock }).plan(room, resumeFailed = true).notes)
     }
@@ -222,18 +222,18 @@ class SessionsTest {
     @Test
     fun newAndStatusAreOperatorOnlyAndDoNotRunTheBrain() = runBlocking<Unit> {
         val h = rig { _, call -> BrainOutcome.Output("r$call", session = usage("sid-$call", notes = "n1")) }
-        h.say(room, op, "@quagmire one", 2)
-        h.say(room, op, "@quagmire status", 3)
+        h.say(room, op, "@agent one", 2)
+        h.say(room, op, "@agent status", 3)
         assertTrue(h.replies.last().contains("session: last used 0m ago, context 500 tokens, 1 turns; next run resumes"))
-        h.say(room, op, "@quagmire new", 4)
+        h.say(room, op, "@agent new", 4)
         assertTrue(h.replies.last().contains("session forgotten, notes kept"))
         assertEquals(1, h.flags.size)
-        h.say(room, op, "@quagmire two", 6)
+        h.say(room, op, "@agent two", 6)
         assertEquals("--output-format json", h.flags[1])
         assertTrue(h.prompts[1].contains("n1"))
         assertTrue(h.logs.any { it.contains("reason=forced") })
         val before = h.tiers.count { it == Tier.OPERATOR }
-        h.processor.handleAll(listOf(ChatMsg(Uuid.random(), room, rando, "@quagmire new", ++n, sender = rando)))
+        h.processor.handleAll(listOf(ChatMsg(Uuid.random(), room, rando, "@agent new", ++n, sender = rando)))
         delay(200)
         assertEquals(before, h.tiers.count { it == Tier.OPERATOR })
         assertEquals(1, h.replies.count { it.contains("forgotten") })
@@ -242,7 +242,7 @@ class SessionsTest {
     @Test
     fun newIsOrdinaryTextWithoutSessions() = runBlocking<Unit> {
         val h = rig(on = false) { _, _ -> BrainOutcome.Output("ran") }
-        h.say(room, op, "@quagmire new", 2)
+        h.say(room, op, "@agent new", 2)
         assertEquals(listOf(null), h.flags.toList())
         assertNotNull(h.prompts.firstOrNull())
         assertFalse(h.prompts[0].contains("NOTES:"))

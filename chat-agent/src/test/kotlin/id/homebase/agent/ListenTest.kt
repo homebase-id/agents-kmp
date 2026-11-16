@@ -89,7 +89,7 @@ class ListenTest {
         val h = harness()
         h.handle(msg(op, "thinking out loud"))
         assertEquals(listOf(Tier.LOCKED), h.tiers)
-        h.handle(msg(op, "@quagmire do the thing"))
+        h.handle(msg(op, "@agent do the thing"))
         assertEquals(listOf(Tier.LOCKED, Tier.OPERATOR), h.tiers)
     }
 
@@ -116,7 +116,7 @@ class ListenTest {
         h.now += 30_000
         assertEquals("skip: listen cooldown", h.handle(msg(rando, "two")))
         assertEquals(1, h.brainRuns)
-        assertEquals("replied", h.handle(msg(rando, "@quagmire three")))
+        assertEquals("replied", h.handle(msg(rando, "@agent three")))
         assertEquals(2, h.brainRuns)
         assertTrue(addressed(h.prompts.last()))
         h.now += 31_000

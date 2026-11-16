@@ -153,7 +153,7 @@ class PortableTest {
         val config = AgentConfig(allowlist = allow, operators = setOf(owner), operatorBrain = "full", operatorRooms = setOf(room))
         val h = TestHarness(config, identity = self.toString())
         var n = 0L
-        fun say(c: Uuid, who: OdinId) = ChatMsg(Uuid.random(), c, who, "@quagmire hi", ++n, sender = who)
+        fun say(c: Uuid, who: OdinId) = ChatMsg(Uuid.random(), c, who, "@agent hi", ++n, sender = who)
         val unlistedDm = Uuid.random()
         val unlisted = say(unlistedDm, stranger)
         val results = h.handleAll(listOf(say(room, member), say(other, member), unlisted))
@@ -218,10 +218,10 @@ class PortableTest {
         val replies = h.sends
         var n = 0L
         suspend fun say(c: Uuid, who: OdinId, text: String) = h.handleAll(listOf(ChatMsg(Uuid.random(), c, who, text, ++n, sender = who)))
-        say(room, member, "@quagmire build it")
-        say(other, stranger, "@quagmire cancel")
+        say(room, member, "@agent build it")
+        say(other, stranger, "@agent cancel")
         assertTrue(replies.last().second.contains("started in another conversation"), replies.toString())
-        say(room, member, "@quagmire cancel")
+        say(room, member, "@agent cancel")
         assertEquals("Cancelled job 1.", replies.last().second)
         gate.complete(Unit)
     }

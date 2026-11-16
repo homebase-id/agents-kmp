@@ -105,7 +105,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 
 | key | meaning | default |
 |---|---|---|
-| nickname | `@nick` anywhere or first word | quagmire |
+| nickname | `@nick` anywhere or first word | agent |
 | brain | shell command; prompt on stdin, stdout is the reply. Default is the locked claude (no tools, no MCP, no settings) | locked `claude -p --model haiku ...` |
 | operators | comma list of odinIds. A message SENT by one of them gets the operator brain in any allowed conversation (DM, mixed group, anything); alone this is enough, `operatorRooms` is optional | none |
 | operatorBrain | any shell command for operator-tier messages (full env); unset = no privileged tier, everyone is locked | none |
@@ -343,7 +343,7 @@ second request reports `unavailable`. The outcome is answered, missed, declined,
 `chat-agent call --to <id> --say "<text>"` places one by hand (message only, no conversation).
 
 Incoming calls: an operator who calls the bot while `calls=on`, `transcribe=` and `operatorBrain=` are set is answered after 1 s and greeted
-("Quagmire here.", from `nickname`) and the call loop runs. Anyone else is declined at once (the log line names the caller's domain
+("Agent here.", from `nickname`) and the call loop runs. Anyone else is declined at once (the log line names the caller's domain
 only), as is any call that arrives while another call is running, and every call when those three are not all set. The caller's own app
 writes the call log entry; the bot writes nothing extra for an inbound call.
 

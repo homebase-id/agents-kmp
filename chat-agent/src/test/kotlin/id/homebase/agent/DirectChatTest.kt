@@ -67,7 +67,7 @@ class DirectChatTest {
     fun groupStillNeedsMention() = runBlocking {
         val h = harness()
         assertEquals("skip: no trigger", h.handle(msg(group, alice, "hello all")))
-        assertEquals("replied", h.handle(msg(group, alice, "@quagmire hello")))
+        assertEquals("replied", h.handle(msg(group, alice, "@agent hello")))
         assertEquals("replied", h.handle(msg(group, bob, "@bot.example.com hello")))
     }
 
@@ -76,7 +76,7 @@ class DirectChatTest {
         val h = harness()
         assertEquals("skip: no trigger", h.handle(msg(dm, alice, "🤖 pong")))
         assertEquals("skip: own message", h.handle(msg(dm, bot, "hello")))
-        assertEquals("skip: own message", h.handle(msg(dm, bot, "@quagmire hello")))
+        assertEquals("skip: own message", h.handle(msg(dm, bot, "@agent hello")))
         assertTrue(h.replies.isEmpty())
     }
 
@@ -103,7 +103,7 @@ class DirectChatTest {
     fun personaAndIdentityInPrompt() = runBlocking {
         val h = harness(persona = "You are Glen, a dry-witted assistant.")
         h.handle(msg(dm, alice, "hi"))
-        h.handle(msg(group, alice, "@quagmire hi"))
+        h.handle(msg(group, alice, "@agent hi"))
         val direct = h.prompts[0]
         assertTrue(direct.startsWith("You are Glen, a dry-witted assistant.\nYou are bot.example.com, replying in a private chat."))
         assertTrue(direct.contains("members: alice.example.com"))

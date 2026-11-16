@@ -80,8 +80,8 @@ class LockdownTest {
         allow.learn(listOf(ConversationInfo(dm, "dm", listOf(self, op1))))
         val config = AgentConfig(allowlist = allow, operators = setOf(op1), operatorBrain = "full")
         val h = TestHarness(config, identity = self.toString())
-        val forged = ChatMsg(Uuid.random(), dm, op1, "@quagmire hi", 1L, sender = rando)
-        val genuine = ChatMsg(Uuid.random(), dm, op1, "@quagmire hi", 2L, sender = op1)
+        val forged = ChatMsg(Uuid.random(), dm, op1, "@agent hi", 1L, sender = rando)
+        val genuine = ChatMsg(Uuid.random(), dm, op1, "@agent hi", 2L, sender = op1)
         h.handleAll(listOf(forged))
         h.handleAll(listOf(genuine))
         assertEquals(listOf(Tier.LOCKED, Tier.OPERATOR), h.tiers)
@@ -148,7 +148,7 @@ class LockdownTest {
         allow.learn(listOf(ConversationInfo(group, evil, listOf(self, rando, op1))))
         val config = AgentConfig(persona = "Persona line.", allowlist = allow)
         val h = TestHarness(config, identity = self.toString())
-        h.handleAll(listOf(ChatMsg(Uuid.random(), group, rando, "@quagmire hi", 1L, sender = rando)))
+        h.handleAll(listOf(ChatMsg(Uuid.random(), group, rando, "@agent hi", 1L, sender = rando)))
         val prompt = h.prompts.single()
         val open = Regex("<(untrusted_context_[0-9a-f]+)>").find(prompt)!!
         val tag = open.groupValues[1]

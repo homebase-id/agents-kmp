@@ -68,11 +68,11 @@ class JobsTest {
     fun jobAcksAndDoesNotBlockLockedRepliesInSameOrOtherConversation() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         val r = rig { gate.await(); BrainOutcome.Output("all done") }
-        r.say(dm, op, "@quagmire fix it")
+        r.say(dm, op, "@agent fix it")
         assertEquals(listOf("On it, I'll get back to you shortly."), r.texts())
         until("job started") { r.started.size == 1 }
-        r.say(dm2, rando, "@quagmire hi")
-        r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, op, "@quagmire forged", 99L, sender = rando)))
+        r.say(dm2, rando, "@agent hi")
+        r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, op, "@agent forged", 99L, sender = rando)))
         assertEquals(listOf("On it, I'll get back to you shortly.", "pong", "pong"), r.texts())
         assertFalse(r.texts().contains("all done"))
         gate.complete(Unit)
@@ -84,12 +84,12 @@ class JobsTest {
         val r = rig { BrainOutcome.Output("done") }
         r.processor.handleAll(listOf(ChatMsg(Uuid.random(), dm, self, "earlier answer", ++r.n, sender = self)))
         r.harness.now += ACK_QUIET_MS - 60_000
-        r.say(dm, op, "@quagmire next thing")
+        r.say(dm, op, "@agent next thing")
         until("reply") { "done" in r.texts() }
         assertTrue(r.texts().none { "On it" in it }, r.texts().toString())
 
         r.harness.now += 2 * ACK_QUIET_MS
-        r.say(dm, op, "@quagmire after a while")
+        r.say(dm, op, "@agent after a while")
         until("second reply") { r.texts().count { it == "done" } == 2 }
         assertEquals("On it, I'll get back to you shortly.", r.texts().first { "On it" in it })
     }
@@ -98,8 +98,8 @@ class JobsTest {
     fun queuedJobsRunInOrderOneAtATime() = runBlocking<Unit> {
         val gates = listOf(CompletableDeferred<Unit>(), CompletableDeferred<Unit>())
         val r = rig { p -> gates[r0(p)].await(); BrainOutcome.Output("out ${r0(p)}") }
-        r.say(dm, op, "@quagmire jobAAA")
-        r.say(dm, op, "@quagmire jobBBB")
+        r.say(dm, op, "@agent jobAAA")
+        r.say(dm, op, "@agent jobBBB")
         assertEquals(listOf("On it, I'll get back to you shortly.", "Got it. I'm finishing something else first, then I'll get to this."), r.texts())
         until("first started") { r.started.size == 1 }
         delay(200)
@@ -131,11 +131,11 @@ class JobsTest {
             if (p.contains("long")) runBrain(Brain("sleep 60 & echo \$! > ${pidFile.absolutePath}; wait"), "", timeoutMs = 60_000, tier = Tier.OPERATOR)
             else BrainOutcome.Output("second ran")
         }
-        r.say(dm, op, "@quagmire long")
-        r.say(dm, op, "@quagmire short")
+        r.say(dm, op, "@agent long")
+        r.say(dm, op, "@agent short")
         until("pid") { pidFile.length() > 0 }
         val pid = pidFile.readText().trim().toLong()
-        r.say(dm, op, "@quagmire cancel")
+        r.say(dm, op, "@agent cancel")
         assertTrue("Cancelled job 1." in r.texts())
         until("child dead") { !(ProcessHandle.of(pid).map { it.isAlive }.orElse(false)) }
         until("next job ran") { "second ran" in r.texts() }
@@ -147,12 +147,12 @@ class JobsTest {
     fun statusReportsRunningAndQueued() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         val r = rig { gate.await(); BrainOutcome.Output("ok") }
-        r.say(dm, op, "@quagmire status")
+        r.say(dm, op, "@agent status")
         assertEquals("No jobs right now; your jobs today: 0/10", r.texts().last())
-        r.say(dm, op, "@quagmire a")
-        r.say(dm, op, "@quagmire b")
+        r.say(dm, op, "@agent a")
+        r.say(dm, op, "@agent b")
         until("started") { r.started.size == 1 }
-        r.say(dm, op, "@quagmire status")
+        r.say(dm, op, "@agent status")
         assertEquals("Working on job 1 for 0m; next up: 2; your jobs today: 2/10", r.texts().last())
         gate.complete(Unit)
     }
@@ -161,12 +161,12 @@ class JobsTest {
     fun onlyOperatorsCanStatusOrCancel() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         val r = rig { gate.await(); BrainOutcome.Output("ok") }
-        r.say(dm, op, "@quagmire work")
+        r.say(dm, op, "@agent work")
         until("started") { r.started.size == 1 }
-        r.say(dm2, rando, "@quagmire cancel")
-        r.say(dm2, rando, "@quagmire status")
+        r.say(dm2, rando, "@agent cancel")
+        r.say(dm2, rando, "@agent status")
         assertEquals(listOf("pong", "pong"), r.texts().drop(1))
-        r.say(dm, op, "@quagmire status")
+        r.say(dm, op, "@agent status")
         assertTrue(r.texts().last().startsWith("Working on job 1"))
         gate.complete(Unit)
     }
@@ -174,9 +174,9 @@ class JobsTest {
     @Test
     fun maxJobsPerDayRefusesExtraJobs() = runBlocking<Unit> {
         val r = rig(maxJobs = 1) { BrainOutcome.Output("done") }
-        r.say(dm, op, "@quagmire one")
+        r.say(dm, op, "@agent one")
         until("first done") { "done" in r.texts() }
-        r.say(dm, op, "@quagmire two")
+        r.say(dm, op, "@agent two")
         assertEquals("I've hit today's job limit, try again tomorrow.", r.texts().last())
         assertEquals(1, r.started.size)
     }
@@ -283,11 +283,11 @@ class JobsTest {
     @Test
     fun aBurstOfTriggersBecomesOneJobWithAllOfThem() = runBlocking<Unit> {
         val r = rig(settleMs = 500) { BrainOutcome.Output("one answer") }
-        r.say(dm, op, "@quagmire qqone")
+        r.say(dm, op, "@agent qqone")
         delay(100)
-        r.say(dm, op, "@quagmire qqtwo")
+        r.say(dm, op, "@agent qqtwo")
         delay(100)
-        r.say(dm, op, "@quagmire qqthree")
+        r.say(dm, op, "@agent qqthree")
         delay(350)
         assertTrue(r.started.isEmpty(), "each merge restarts the settle timer")
         until("job ran") { "one answer" in r.texts() }
@@ -296,7 +296,7 @@ class JobsTest {
         val p = r.started.single()
         assertTrue(p.indexOf("qqone") in 0 until p.indexOf("qqtwo") && p.indexOf("qqtwo") < p.indexOf("qqthree"), p)
         assertEquals(listOf("On it, I'll get back to you shortly.", "one answer"), r.texts())
-        r.say(dm, op, "@quagmire status")
+        r.say(dm, op, "@agent status")
         assertTrue(r.texts().last().endsWith("your jobs today: 1/10"), r.texts().last())
     }
 
@@ -304,10 +304,10 @@ class JobsTest {
     fun triggersDuringARunMakeExactlyOneFollowUpJob() = runBlocking<Unit> {
         val gate = CompletableDeferred<Unit>()
         val r = rig(settleMs = 100) { p -> if ("alpha" in p && "beta" !in p) gate.await(); BrainOutcome.Output("done ${r0n(p)}") }
-        r.say(dm, op, "@quagmire alpha")
+        r.say(dm, op, "@agent alpha")
         until("first started") { r.started.size == 1 }
-        r.say(dm, op, "@quagmire beta")
-        r.say(dm, op, "@quagmire gamma")
+        r.say(dm, op, "@agent beta")
+        r.say(dm, op, "@agent gamma")
         delay(300)
         assertEquals(1, r.started.size, "the running job is untouched and the follow-up waits")
         gate.complete(Unit)
@@ -323,11 +323,11 @@ class JobsTest {
     @Test
     fun settleZeroStartsAJobImmediately() = runBlocking<Unit> {
         val slow = rig(settleMs = 10_000) { BrainOutcome.Output("late") }
-        slow.say(dm, op, "@quagmire wait")
+        slow.say(dm, op, "@agent wait")
         delay(300)
         assertTrue(slow.started.isEmpty())
         val r = rig(settleMs = 0) { BrainOutcome.Output("now") }
-        r.say(dm, op, "@quagmire go")
+        r.say(dm, op, "@agent go")
         withTimeout(1_000) { while (r.started.isEmpty()) delay(10) }
         until("reply") { "now" in r.texts() }
     }
@@ -365,7 +365,7 @@ class JobsTest {
         val joined = CopyOnWriteArrayList<ChatMsg>()
         runner.submit(dm2, setOf("op"), {}, { done += it }, schedule = "s0", join = { joined += it }) { gate.await(); BrainOutcome.Output("blocker") }
         runner.submit(dm, setOf("op"), {}, { done += it }, schedule = "s1", join = { joined += it }) { BrainOutcome.Output("scheduled") }
-        val trigger = ChatMsg(Uuid.random(), dm, op, "@quagmire hi", 1L, sender = op)
+        val trigger = ChatMsg(Uuid.random(), dm, op, "@agent hi", 1L, sender = op)
         assertFalse(runner.merge(dm, setOf("op"), listOf(trigger)))
         assertTrue(joined.isEmpty())
         gate.complete(Unit)

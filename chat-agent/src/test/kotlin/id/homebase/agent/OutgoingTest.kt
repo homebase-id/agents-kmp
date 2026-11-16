@@ -290,12 +290,12 @@ class OutgoingTest {
     fun processorSendsFilesReturnedByTheBrain() = runBlocking<Unit> {
         val file = OutFile("a.txt", "x".encodeToByteArray())
         val h = TestHarness(AgentConfig(allowlist = Allowlist.default(owner)), outcome = BrainOutcome.Output("here", listOf(file)))
-        assertEquals("replied", h.handle(ChatMsg(Uuid.random(), self, owner, "@quagmire send it", 1L)))
+        assertEquals("replied", h.handle(ChatMsg(Uuid.random(), self, owner, "@agent send it", 1L)))
         assertEquals(1, h.sends.size)
         assertEquals("🤖 here", h.sends.single().second)
         assertEquals("a.txt", h.sends.single().third.single().name)
         val silent = TestHarness(AgentConfig(allowlist = Allowlist.default(owner)), outcome = BrainOutcome.Output("", listOf(file)))
-        assertEquals("replied", silent.handle(ChatMsg(Uuid.random(), self, owner, "@quagmire send it", 1L)))
+        assertEquals("replied", silent.handle(ChatMsg(Uuid.random(), self, owner, "@agent send it", 1L)))
         assertEquals(listOf(BOT_PREFIX), silent.replies)
     }
 

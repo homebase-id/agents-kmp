@@ -364,9 +364,11 @@ class WatchProcessor(
         var produced = emptyList<OutFile>()
         // a card sent by send_ui is the reply: the run's closing text only restates it, so drop it (files still go out)
         var carded = false
+        // the late "On it" ack is pointless once the run already spoke through a tool (a card, a message)
+        var live: ToolLease? = null
         runner.submit(
             conversation, operators,
-            announce = announce,
+            announce = { if ((live?.sent ?: 0) == 0) announce(it) else log("$conversation late ack dropped: the run already sent something") },
             deliver = {
                 when {
                     !carded -> safeReply(conversation, it, produced)
@@ -380,6 +382,7 @@ class WatchProcessor(
                 val all = synchronized(triggers) { triggers.distinctBy { it.id }.sortedBy { it.userDate } }
                 var prepared: Prepared? = null
                 val lease = leaseFor?.invoke(conversation, Tier.OPERATOR, effectiveSender(all.last()))
+                live = lease
                 try {
                     prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held)
                     runOperator(conversation, prepared, lease).also {

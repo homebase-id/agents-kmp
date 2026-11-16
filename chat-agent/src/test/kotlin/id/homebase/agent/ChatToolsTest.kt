@@ -497,6 +497,31 @@ class ChatToolsTest {
     }
 
     @Test
+    fun lateAckIsDroppedOnceTheRunSentACard() = runBlocking<Unit> {
+        val backend = fake()
+        val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 5), prefix = "", ackDelayMs = 300)
+        val card = buildJsonObject {
+            put("fallback", "Pick one")
+            put("tree", kotlinx.serialization.json.Json.parseToJsonElement("""{"root":"c","nodes":[{"id":"c","type":"card","children":["t"]},{"id":"t","type":"text","markdown":"Which?"}]}"""))
+        }
+        val h = harnessWithLease(backend, runner, "x") { lease ->
+            assertFalse(call(lease.token, SEND_UI_TOOL, card).second.isError())
+            delay(800) // still running when the ack timer fires
+            BrainOutcome.Output(NO_REPLY)
+        }
+        h.handleAll(listOf(trigger(sender = stranger)))
+        withTimeout(5_000) { while (backend.cards.isEmpty() || server.liveRuns > 0) delay(20) }
+        delay(200)
+        assertTrue(h.replies.none { "On it" in it }, h.replies.toString())
+
+        // a slow run that has sent nothing still gets the ack
+        val slow = harnessWithLease(backend, runner, "x") { delay(800); BrainOutcome.Output("done") }
+        slow.handleAll(listOf(trigger(sender = stranger)))
+        withTimeout(5_000) { while (slow.replies.none { "done" in it }) delay(20) }
+        assertTrue(slow.replies.any { "On it" in it }, slow.replies.toString())
+    }
+
+    @Test
     fun chatPlusWebPromptNamesBothToolKinds() {
         val both = lockedBrainCommand(setOf("chat", "search"))
         assertTrue("and web search/fetch" in both && "read and web tools return" in both)

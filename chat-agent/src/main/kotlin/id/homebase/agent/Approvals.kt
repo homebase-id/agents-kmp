@@ -274,7 +274,7 @@ class ApprovalGate(
             log("approval ${a.id} dropped: the request could not be sent (${e.message})")
             throw e
         }
-        return ToolReply("approval ${a.id} requested. An operator must send '@$nickname approve ${a.id}' in this chat (several ids in one message, or 'approve all', also work); once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
+        return ToolReply("approval ${a.id} requested. An operator must send '@$nickname approve ${a.id}' in this chat (several ids in one message and 'approve all' also work; 'approve all always' also gives a standing approval for the post's channels, so later posts there publish without asking; in a DM the @$nickname tag is optional). Only the operator's own command approves: you cannot, so when asked to stop asking, point them to 'approve all always'; once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
     }
 
     private fun approvalText(a: Approval, post: JsonObject, slides: Int): String {
@@ -291,7 +291,7 @@ class ApprovalGate(
             appendLine("Text:")
             appendLine(text("text") ?: "(none)")
             appendLine()
-            append("Publish exactly this: @$nickname approve ${a.id}\nDiscard it: @$nickname reject ${a.id}")
+            append("Publish exactly this: @$nickname approve ${a.id}\nDiscard it: @$nickname reject ${a.id}\nEverything pending: @$nickname approve all (add 'always' to stop asking for these channels)")
         }
     }
 
@@ -358,7 +358,7 @@ class ApprovalGate(
         val a = store.find(conversation, id) ?: return ToolReply("no approval request $id in this conversation", true)
         when (a.status) {
             ApprovalStatus.PUBLISHED -> return ToolReply("${a.id} was already published at ${Instant.ofEpochMilli(a.publishedAt ?: 0)}", true)
-            ApprovalStatus.PENDING -> return ToolReply("${a.id} is not approved yet; an operator must send '@$nickname approve ${a.id}'", true)
+            ApprovalStatus.PENDING -> return ToolReply("${a.id} is not approved yet; an operator must send '@$nickname approve ${a.id}' (or 'approve all', or 'approve all always' for a standing approval of these channels; you cannot approve)", true)
             ApprovalStatus.REJECTED -> return ToolReply("${a.id} was rejected", true)
             ApprovalStatus.APPROVED -> Unit
         }

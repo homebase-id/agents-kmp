@@ -371,7 +371,7 @@ class ApprovalGate(
         if (emails != null) return emails.mapIndexed { i, e ->
             fun f(k: String) = field(e, k)
             listOfNotNull(
-                "${i + 1}. To: ${f("to") ?: "(none)"}", f("cc")?.let { "Cc: $it" }, f("bcc")?.let { "Bcc: $it" }, f("reply_to")?.let { "Reply to message $it" },
+                "${i + 1}. To: ${f("to") ?: "(none)"}", f("note")?.let { "Note: $it" }, f("cc")?.let { "Cc: $it" }, f("bcc")?.let { "Bcc: $it" }, f("reply_to")?.let { "Reply to message $it" },
                 f("forward")?.let { "Forward message $it" }, "Subject: ${f("subject") ?: "(none)"}", f("draft_id")?.let { "Draft: $it" }, "", f("body") ?: "(no plain-text body)",
                 if (f("html") != null) "(also an HTML body)" else null,
             ).joinToString("\n")
@@ -554,7 +554,7 @@ private suspend fun withApprovals(b: AgentBackend, block: suspend (ApprovalScope
 fun approvalTools(): List<ToolDef> = listOf(
     ToolDef(
         "request_approval",
-        "Ask the operators in this chat to approve a prepared post before it is published. dir is the post folder under $POSTS_DIR/ (post.json plus slide-NN.png, optionally PDFs). The chat-agent itself sends the slides, PDFs, a list of every file, the text (and each thread item) and an approval id; nothing can be published until an operator approves that id, and a hook refuses any Buffer create_post/edit_post or Gmail send that does not match an approved request. An outreach email batch is a folder whose post.json has emails: [{to, cc, bcc, subject, body, html, draft_id, reply_to, forward}], numbered on the card; the operator can approve some of them. Any change to the folder afterwards needs a new request.",
+        "Ask the operators in this chat to approve a prepared post before it is published. dir is the post folder under $POSTS_DIR/ (post.json plus slide-NN.png, optionally PDFs). The chat-agent itself sends the slides, PDFs, a list of every file, the text (and each thread item) and an approval id; nothing can be published until an operator approves that id, and a hook refuses any Buffer create_post/edit_post or Gmail send that does not match an approved request. An outreach email batch is a folder whose post.json has emails: [{to, cc, bcc, subject, body, html, draft_id, reply_to, forward, note}] (note: who and why, shown to the operator), numbered on the card; the operator can approve some of them. Any change to the folder afterwards needs a new request.",
         buildJsonObject { put("dir", buildJsonObject { put("type", "string"); put("description", "Post folder, e.g. $POSTS_DIR/2026-11-05-launch") }) },
         listOf("dir"), stdio = false, write = true,
     ) { b, a -> withApprovals(b) { scope -> scope.gate.request(b, scope, stringArg(a, "dir") ?: "") } },

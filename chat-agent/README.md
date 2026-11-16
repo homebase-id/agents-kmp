@@ -839,7 +839,7 @@ chat-agent). Rules, against the approved requests of the conversation whose fold
 - `edit_post`: only a post id the gate recorded from an approved `create_post`, and only with the approved content (fields
   left out are kept by Buffer and pass).
 - Gmail: an email batch is a post folder whose `post.json` has `emails` (each `{to, cc, bcc, subject, body, html, draft_id,
-  reply_to, reply_all, forward, thread_id}`) and channel `email`. The operator approves all of it (Approve, yes, send all) or
+  reply_to, reply_all, forward, thread_id, note}`, `note` shown to the operator: who and why) and channel `email`. The operator approves all of it (Approve, yes, send all) or
   some, by replying `send 1, 3` / `hold 2` to the card or typing `approve <id> 1,3` (recorded as `items`). `send_message` with
   a `draftId` must be an approved item's `draft_id`; without one, to/cc/bcc (any order and case), subject, body and html must
   equal an approved item; `reply` and `forward` must target its `reply_to` / `forward` message with its body; attachments only

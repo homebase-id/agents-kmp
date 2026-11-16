@@ -594,12 +594,12 @@ class ApprovalsTest {
         val r = Rig(withCards = true)
         val dir = File(r.cwd, "posts/outreach").apply { mkdirs() }
         File(dir, POST_FILE).writeText("""{"title":"Outreach","emails":[
-            {"to":"a@x.com","subject":"Hi A","body":"Body A","draft_id":"d1"},
+            {"to":"a@x.com","note":"Founder of A, guessed address","subject":"Hi A","body":"Body A","draft_id":"d1"},
             {"to":["b@y.com"],"subject":"Hi B","body":"Body B","draft_id":"d2"},
             {"to":"c@z.com","subject":"Hi C","body":"Body C"}]}""")
         val (id, card) = r.requestCard("posts/outreach")
         val tree = r.cards.cards.last().second
-        assertTrue("1. To: a@x.com" in tree && "Subject: Hi C" in tree && "Body B" in tree, tree)
+        assertTrue("1. To: a@x.com\\nNote: Founder of A, guessed address" in tree && "Subject: Hi C" in tree && "Body B" in tree, tree)
         assertTrue("draft d1 is in an approval request that is still pending" in r.call(GMAIL_SEND, json("""{"draftId":"d1"}""")))
         assertTrue("is pending" in r.call(GMAIL_UPDATE_DRAFT, json("""{"draftId":"d1","body":"sneaky"}""")))
         assertEquals("approval approve", r.reply(card.id, "send 1, 3"))

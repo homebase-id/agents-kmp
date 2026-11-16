@@ -125,6 +125,9 @@ class AgentConfig(
     val callMaxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
     val callConverse: Boolean = true,
     val publishCommand: String? = null,
+    // peers=name:odinId,...: agents this bot hands notes to (tell_peer) and relays notes from (to the owner); peerAuto names may also start a job
+    val peers: Map<String, OdinId> = emptyMap(),
+    val peerAuto: Set<String> = emptySet(),
     val warnings: List<String> = emptyList(),
 ) {
     val nick = Nickname(nickname)
@@ -203,6 +206,7 @@ fun tierBanner(config: AgentConfig): List<String> = buildList {
         }
     }
     if (config.notifyOwner != null && config.operatorBrain != null) add("owner notifications: on for ${config.notifyOwner} (notify_owner tool, job results, escalation to a call after ${config.ownerCallAfterMs / 60_000}m without a reply, at most ${config.maxOwnerCallsPerDay} calls/day, quiet hours ${config.ownerQuietHours?.let { "${it.start}-${it.end}" } ?: "none"}, urgent overrides quiet=${config.urgentOverridesQuiet}); text stays inside Homebase")
+    if (config.peers.isNotEmpty()) add("peers: ${config.peers.entries.joinToString(", ") { "${it.key}=${it.value}" }}; $PEER_TOOL for operator jobs (at most $PEER_NOTES_PER_DAY notes/day per peer each way); a peer's note in the bot-to-bot chat is relayed to the owner, never a trigger; auto=${config.peerAuto.joinToString(",").ifEmpty { "none" }} (their notes also start one operator job in the owner chat)")
     if (config.listenRooms.isNotEmpty()) {
         add("WARNING: listenRooms: the locked brain reads every message in ${config.listenRooms.joinToString(", ")} and may reply without being tagged (at most once per ${config.listenCooldownMs / 1000}s per room, PASS stays silent); in a room of operators only it just triages and JOIN hands the message to the operator brain, elsewhere unprompted runs never get the operator tier")
         config.listenRooms.filterNot { config.allowlist.allowsConversation(it) }.forEach { add("WARNING: listenRooms $it is not on allowConversations, ignored") }
@@ -211,7 +215,7 @@ fun tierBanner(config: AgentConfig): List<String> = buildList {
         if (config.sessions) "operator sessions: on (warm=${config.sessionWarmMs?.let { "${it / 1000}s" } ?: "from cache ttl"}, maxTokens=${config.sessionMaxTokens}, maxTurns=${config.sessionMaxTurns}); changing operatorCwd or the brain's OS user invalidates them"
         else "operator sessions: off (${if (config.operatorBrain.contains(SESSION_PLACEHOLDER)) "operatorSession=off" else "no $SESSION_PLACEHOLDER in operatorBrain"})",
     )
-    if (config.operatorBrain != null) add("operator tools (per-run loopback MCP, this conversation only): ${chatToolNames(Tier.OPERATOR).joinToString(", ")}; edit_message and delete_message touch only this identity's own messages")
+    if (config.operatorBrain != null) add("operator tools (per-run loopback MCP, this conversation only): ${chatToolNames(Tier.OPERATOR, peers = config.peers.isNotEmpty()).joinToString(", ")}; edit_message and delete_message touch only this identity's own messages")
     if (config.videoFrames) add(if (DEFAULT_FFMPEG.available) "WARNING: videoFrames=true: untrusted video from chat is decoded by ffmpeg in this process's user (it can read the credentials); leave it off unless you accept that" else "videoFrames=true but ffmpeg/ffprobe are not on PATH, so only thumbnails are read")
     if ("search" in config.lockedTools) add("lockedTools=search: the brain may use Claude Code's WebSearch (runs on Anthropic's side; web calls are bounded by --max-turns $LOCKED_CHAT_MAX_TURNS, not by the $LOCKED_TOOL_CALL_CAP-call chat cap)")
     if ("fetch" in config.lockedTools) add("WARNING: lockedTools=fetch: WebFetch requests are made from THIS machine on behalf of any member who tags the bot, so a stranger's prompt can reach localhost (including the watcher's tool server), the LAN and the tailnet; enable only where the container's network blocks private ranges (bounded by --max-turns $LOCKED_CHAT_MAX_TURNS)")
@@ -268,6 +272,27 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
     val quietText = str("ownerQuietHours")
     val quiet = quietText?.let(::parseQuietHours)
     val notifyOwner = ownerKey?.takeIf { it in operatorSet && it != owner }
+    val peerWarnings = ArrayList<String>()
+    val peers = LinkedHashMap<String, OdinId>()
+    list("peers").orEmpty().forEach { entry ->
+        val name = entry.substringBefore(':').trim().lowercase()
+        val id = entry.substringAfter(':', "").trim()
+        val peer = runCatching { OdinId(id) }.getOrNull()?.takeIf { id.isNotEmpty() && ':' in entry }
+        when {
+            !validPeerName(name) || peer == null -> peerWarnings += "WARNING: invalid peers entry '$entry' ignored (use name:identity, name is a-z 0-9 _ -)"
+            peer == owner -> peerWarnings += "WARNING: peers entry '$entry' is this bot's own identity, ignored"
+            name in peers || peer in peers.values -> peerWarnings += "WARNING: duplicate peers entry '$entry' ignored"
+            else -> peers[name] = peer
+        }
+    }
+    val peerAuto = list("peerAuto").orEmpty().map { it.lowercase() }.toSet()
+    peerAuto.filter { it !in peers }.forEach { peerWarnings += "WARNING: peerAuto '$it' is not in peers, ignored" }
+    if (peers.isNotEmpty()) {
+        if (!bot || !memberMode) peerWarnings += "WARNING: peers needs bot=true with member mode (allowConversations=member, the default): the bot-to-bot chat is a derived 1:1, so peer notes are neither sent nor received"
+        if (str("operatorBrain") == null) peerWarnings += "WARNING: peers without operatorBrain: there is no $PEER_TOOL tool and peer notes cannot be relayed to an owner, they are ignored"
+        else if (notifyOwner == null) peerWarnings += "WARNING: peers without owner notifications (owner= in operators): peer notes have nowhere to go and are ignored"
+        peers.filterValues { it in operatorSet }.keys.forEach { peerWarnings += "WARNING: peer '$it' is also an operator; its messages still only take the peer relay path (never a trigger)" }
+    }
     return AgentConfig(
         allowlist = Allowlist(conversations, authors, kind, memberMode, selfOwned = ownerKey == owner),
         nickname = str("nickname") ?: DEFAULT_NICKNAME,
@@ -340,7 +365,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         callMaxMinutes = callMinutes,
         callConverse = converseMode != "off",
         publishCommand = str("publishCommand"),
-        warnings = listOfNotNull(
+        peers = peers,
+        peerAuto = peerAuto.filterTo(LinkedHashSet()) { it in peers },
+        warnings = peerWarnings + listOfNotNull(
             "WARNING: invalid calls '${str("calls")}', using off (on or off)".takeIf { callsMode != null && callsMode !in setOf("on", "off") },
             "WARNING: calls=on needs tts= to synthesize the message before dialing, calls stay off".takeIf { callsMode == "on" && tts == null },
             "WARNING: calls=on needs a websocket, so transport=poll keeps calls off".takeIf { callsMode == "on" && parseTransport(str("transport")) == Transport.POLL },

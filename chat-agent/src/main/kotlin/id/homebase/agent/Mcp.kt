@@ -57,6 +57,7 @@ interface AgentBackend {
     val schedules: ScheduleScope? get() = null
     val approvals: ApprovalScope? get() = null
     val notifier: OwnerNotifier? get() = null
+    val peers: PeerLink? get() = null
     val conversation: Uuid? get() = null
     fun toOwner(): AgentBackend = this
     val sendPrefix: String get() = if (allowlist.delegate) BOT_PREFIX else ""
@@ -352,7 +353,7 @@ private val BASE_TOOLS: List<ToolDef> = listOf(
     ToolDef("delete_message", "Delete one of your own messages for everyone.", buildJsonObject { put("messageId", MESSAGE_PROP) }, listOf("messageId"), stdio = false, write = true) { b, a -> toolDeleteMessage(b, a) },
 )
 
-val CHAT_TOOLS: List<ToolDef> = BASE_TOOLS + typedTools() + agentUiTools() + scheduleTools() + approvalTools() + notifyTools()
+val CHAT_TOOLS: List<ToolDef> = BASE_TOOLS + typedTools() + agentUiTools() + scheduleTools() + approvalTools() + notifyTools() + peerTools()
 
 fun isValidReaction(emoji: String) = emoji.isNotBlank() && emoji.length <= 8 && !emoji.startsWith("_")
 

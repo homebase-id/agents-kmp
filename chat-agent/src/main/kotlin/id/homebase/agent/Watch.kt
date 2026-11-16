@@ -109,7 +109,13 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val toolServer = if (config.operatorBrain != null || config.lockedChat) ChatToolServer(::log).start() else null
     val schedules = if (config.operatorBrain != null) ScheduleStore(File(dir, "schedules.json"), config.zone, log = ::log) else null
     val approvals = if (config.operatorBrain != null) ApprovalGate(ApprovalStore(File(dir, "approvals.json"), ::log), config.operatorCwd?.let(::File), config.nickname, config.publishCommand, ::log) else null
-    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals) }
+    // tell_peer: the bot-to-bot 1:1 is the deterministic xor id, learned like any derived 1:1 and sent to through the normal path
+    val peerLink = config.peers.takeIf { it.isNotEmpty() && config.operatorBrain != null }?.let { peers ->
+        PeerLink(peers, PeerBudget(dir, "peer-out"), send = { peer, text ->
+            sendToConversation(session, config.allowlist, ensurePeerConversation(config.allowlist, session.identity, peer), text)
+        }, log = ::log)
+    }
+    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink) }
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
     val operatorBrain = config.operatorBrain
     val transcribeCommand = config.transcribe
@@ -160,6 +166,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         triageLog = { conversation, msgs, decision -> appendTriage(File(dir, "triage.jsonl"), conversation, msgs, decision) },
         sendVoice = { conversation, spoken, caption -> timings.time("send") { sendVoiceNote(conversation, spoken, caption) } },
         sessions = sessionStore,
+        peerNotes = PeerBudget(dir, "peer-in"),
         scheduleBrain = config.scheduleBrain?.let { cmd ->
             { prompt, attachments, lease, session ->
                 timings.time("brain") { runBrain(Brain(cmd), prompt, config.operatorTimeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session) }

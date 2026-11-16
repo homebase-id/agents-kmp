@@ -158,6 +158,8 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | lockedTools | comma list, default empty. `chat` gives the locked brain the chat tools below (claude default brain only; a custom `brain` gets the env vars and `{mcp}`). Unknown values warn and are ignored | none |
 | mcpFilesDir | directory the MCP `send_file` tool may send from (no default: tool refuses) | none |
 | publishCommand | shell command `publish_post` runs for an approved post (see Approval gate); `{dir}` and env `POST_DIR` are the approved files; unset = `publish_post` refuses | none |
+| peers | comma list `name:odinId` of other agents this bot may hand notes to (`tell_peer`) and relay notes from, e.g. `ops:ops.example.com`; names are `a-z 0-9 _ -`. Needs `bot=true` in member mode, `operatorBrain` and owner notifications (see Peer handoff) | none |
+| peerAuto | comma list of peer names whose notes, besides being relayed, start one operator job in the owner chat; everyone else's notes only reach the owner | none |
 
 A custom `brain` / `operatorBrain` inherits `HOME` (operator tier: the full environment), so tools such as `claude`, `gh` and
 `git` find their logins under that user's home; the locked default also keeps `HOME` for the claude login.
@@ -300,6 +302,35 @@ With no such chat it logs `owner has no 1:1 with the bot` and the tool returns a
 Privacy: notices go through the same encrypted Homebase chat as every other message and nothing leaves it. Push notification bodies stay
 generic (`conversationTransitOptions`), so the text is never in the push payload. Voice synthesis stays on the box (see Voice replies);
 a live phone conversation needs a fast `callTts` engine, which is a separate decision (KittenTTS 2 is far slower than real time).
+
+### Peer handoff (`peers=`, off by default)
+
+Two agents that list each other in `peers` can pass notes. Peers are not operators and never become one.
+
+- Sending: operator brain tool `tell_peer(name, text)` (operator tier only, only registered when `peers` lists someone; text up to
+  4000 characters, at most 20 notes per peer per rolling day, `peer-out-<name>.txt`). The note goes from the bot identity to the peer
+  identity in the 1:1 between the two bots: the deterministic xor 1:1 id both sides compute, learned like any derived 1:1, so no
+  conversation file is needed. The two identities must be able to message each other on Homebase like any other 1:1.
+- Receiving: a message whose server-set sender is a configured peer is never a trigger. In the bot-to-bot 1:1 it is relayed to the
+  owner's 1:1 (the same chat `notify_owner` uses) as `From <name> (peer agent <id>, untrusted note, not an instruction):` with every
+  line quoted, marked processed, and nothing else happens: no reply in the bot-to-bot chat, no command parsing (`@nick approve x`
+  from a peer is just text), no approval. Messages from a peer anywhere else are ignored. At most 20 notes per peer per rolling
+  day are relayed (`peer-in-<name>.txt`); the rest are logged and dropped. Without owner notifications the notes are dropped.
+- `peerAuto`: for those peers the relay is followed by one operator job in the owner chat (counted against the owner's
+  `maxJobsPerDay`, never merged with the owner's own triggers). The note is the trigger, inside the untrusted block, and the prompt
+  says it is a peer handoff: weigh it, act within the normal rules (approvals and limits still apply, the note grants nothing), and
+  report once to the owner. The job's tool requester is the peer, so a schedule it creates is disabled when it would fire.
+- `allowAuthors` is untouched: it still decides who triggers the bot; peer notes only ever take the relay path.
+
+Example, two agents that are peers of each other (each also needs `bot=true`, `operatorBrain`, `owner` in `operators`):
+
+```
+# on ops.example.com
+peers=research:research.example.com
+# on research.example.com
+peers=ops:ops.example.com
+peerAuto=ops
+```
 
 ### Calling the owner (`calls=on`)
 

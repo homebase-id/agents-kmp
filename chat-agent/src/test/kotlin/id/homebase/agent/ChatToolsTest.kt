@@ -23,6 +23,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
+import id.homebase.chat.agentui.AgentUiDescriptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -77,6 +78,8 @@ class ChatToolsTest {
         }
         override suspend fun edit(conversationId: Uuid, message: ChatMsg, text: String) { edits += text }
         override suspend fun delete(conversationId: Uuid, message: ChatMsg) { deletes += message.id }
+        val cards = CopyOnWriteArrayList<String>()
+        override suspend fun sendAgentUi(conversationId: Uuid, descriptor: AgentUiDescriptor, tree: ByteArray, images: List<OutFile>): Uuid { cards += descriptor.fallback; return Uuid.random() }
     }
 
     private fun msg(sender: OdinId?, text: String, at: Long = 1L) = ChatMsg(Uuid.random(), self, sender ?: owner, text, at, sender = sender, fileId = Uuid.random())
@@ -467,6 +470,30 @@ class ChatToolsTest {
         assertEquals(listOf("job says hi"), backend.sent.toList())
         assertTrue(h.replies.none { it.contains("Done") }, h.replies.toString())
         assertFalse(h.replies.any { it.contains("nothing more to add") }, h.replies.toString())
+    }
+
+    @Test
+    fun jobDropsItsClosingTextAfterSendingACard() = runBlocking<Unit> {
+        val backend = fake()
+        val runner = JobRunner(CoroutineScope(Dispatchers.Default), JobLedger(null, 5), prefix = "")
+        val card = buildJsonObject {
+            put("fallback", "Tell me about the role")
+            put("tree", kotlinx.serialization.json.Json.parseToJsonElement("""{"root":"c","nodes":[{"id":"c","type":"card","children":["t"]},{"id":"t","type":"text","markdown":"Which role?"}]}"""))
+        }
+        val h = harnessWithLease(backend, runner, "x") { lease ->
+            assertFalse(call(lease.token, SEND_UI_TOOL, card).second.isError())
+            BrainOutcome.Output("I've sent a form asking which role, your CV and leads.")
+        }
+        h.handleAll(listOf(trigger(sender = stranger)))
+        withTimeout(5_000) { while (backend.cards.isEmpty() || server.liveRuns > 0) delay(20) }
+        delay(200)
+        assertEquals(listOf("Tell me about the role"), backend.cards.toList())
+        assertTrue(h.replies.none { "sent a form" in it }, h.replies.toString())
+
+        // without a card the closing text is the reply, as before
+        val plain = harnessWithLease(backend, runner, "x") { BrainOutcome.Output("plain answer") }
+        plain.handleAll(listOf(trigger(sender = stranger)))
+        withTimeout(5_000) { while (plain.replies.none { "plain answer" in it }) delay(20) }
     }
 
     @Test

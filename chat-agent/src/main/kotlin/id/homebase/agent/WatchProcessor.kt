@@ -223,6 +223,7 @@ class WatchProcessor(
 
     private suspend fun runOperatorCommand(msg: ChatMsg, command: OperatorCommand, results: MutableMap<Uuid, String>) {
         val conversation = msg.conversationId
+        val approved = ArrayList<String>()
         val (label, text) = when (command) {
             OperatorCommand.Status -> "job status" to sharedCommandText(command, jobs, sessions, conversation, effectiveSender(msg).toString()) { false }.orEmpty()
             OperatorCommand.New -> "job new" to tagged(config.replyPrefix, sharedCommandText(command, jobs, sessions, conversation, "") { false }.orEmpty())
@@ -240,16 +241,36 @@ class WatchProcessor(
             OperatorCommand.Approvals -> "approval list" to tagged(config.replyPrefix, approvals!!.list(conversation))
             is OperatorCommand.Approve -> "approval approve" to tagged(
                 config.replyPrefix,
-                decider(msg)?.let { approvals!!.approve(conversation, command.id, it) } ?: "only an operator can approve posts",
+                decider(msg)?.let { by ->
+                    approvals!!.let { a ->
+                        a.ids(conversation, command.ids).map { id -> id to a.approve(conversation, id, by) }
+                            .onEach { (id, r) -> if (r.startsWith("approved ")) approved += id.lowercase() }
+                            .joinToString("\n") { it.second }
+                    }
+                } ?: "only an operator can approve posts",
             )
             is OperatorCommand.Reject -> "approval reject" to tagged(
                 config.replyPrefix,
-                decider(msg)?.let { approvals!!.reject(conversation, command.id, it) } ?: "only an operator can reject posts",
+                decider(msg)?.let { by -> approvals!!.let { a -> a.ids(conversation, command.ids).joinToString("\n") { a.reject(conversation, it, by) } } } ?: "only an operator can reject posts",
             )
         }
         safeReply(conversation, text)
         store.add(msg.id)
         finish(msg.id, label, results)
+        if (approved.isNotEmpty()) resumeAfterApproval(msg, approved)
+    }
+
+    // the approve command never reaches the brain; this job wakes it to finish what it asked approval for
+    private suspend fun resumeAfterApproval(msg: ChatMsg, ids: List<String>) {
+        val runner = jobs ?: return
+        val conversation = msg.conversationId
+        val operator = effectiveSender(msg).toString()
+        if (!runner.canRun(operator)) return log("$conversation approval follow-up skipped: $operator is over the daily job limit")
+        val text = "Operator $operator just approved ${ids.joinToString(", ")}. The approval is done (the chat-agent handled that command; do not repeat it). " +
+            "Carry on: do any remaining prep, call publish_post for each approved id, then reply once with the outcome."
+        val trigger = ChatMsg(Uuid.random(), conversation, msg.author, text, msg.userDate, sender = msg.sender)
+        log("$conversation approval follow-up job for ${ids.joinToString(",")}")
+        submitJob(runner, listOf(trigger), conversation, setOf(operator), announce = { safeReply(conversation, it) }) {}
     }
 
     suspend fun fireDue() {
@@ -323,10 +344,18 @@ class WatchProcessor(
         }
         join(sorted)
         var produced = emptyList<OutFile>()
+        // a card sent by send_ui is the reply: the run's closing text only restates it, so drop it (files still go out)
+        var carded = false
         runner.submit(
             conversation, operators,
             announce = announce,
-            deliver = { safeReply(conversation, it, produced) },
+            deliver = {
+                when {
+                    !carded -> safeReply(conversation, it, produced)
+                    produced.isNotEmpty() -> safeReply(conversation, config.replyPrefix, produced)
+                    else -> log("$conversation job text dropped: the run sent a card")
+                }
+            },
             schedule = schedule,
             join = join,
             work = {
@@ -337,6 +366,7 @@ class WatchProcessor(
                     prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held)
                     runOperator(conversation, prepared, lease).also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
+                        carded = it is BrainOutcome.Output && (lease?.cards ?: 0) > 0
                     }
                 } finally {
                     (prepared?.attachments.orEmpty() + held.values.flatten()).forEach { if (it.ephemeral) it.wipe() }

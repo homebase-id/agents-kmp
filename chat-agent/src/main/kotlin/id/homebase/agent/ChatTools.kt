@@ -63,6 +63,7 @@ class ToolRun internal constructor(
 ) {
     val calls = AtomicInteger()
     val sent = AtomicInteger()
+    val cards = AtomicInteger()
     @Volatile var revoked = false
     internal val tokenBytes = token.toByteArray()
 }
@@ -70,6 +71,7 @@ class ToolRun internal constructor(
 class ToolLease internal constructor(val url: String, private val run: ToolRun, private val revoke: (ToolRun) -> Unit) : AutoCloseable {
     val token get() = run.token
     val sent get() = run.sent.get()
+    val cards get() = run.cards.get()
     val calls get() = run.calls.get()
 
     fun configJson(): String = buildJsonObject {
@@ -151,6 +153,7 @@ class ChatToolServer(private val log: (String) -> Unit = {}, private val now: ()
         if (sending) run.sent.incrementAndGet()
         val reply = guarded { def.run(run.backend, scopedArguments(args, run.scope.conversation)) }
         if (sending && reply.isError) run.sent.decrementAndGet()
+        if (def.name == SEND_UI_TOOL && !reply.isError) run.cards.incrementAndGet()
         log("${run.scope.conversation} tool ${def.name} #$n tier=${run.scope.tier.name.lowercase()} sender=${run.scope.sender ?: "self"}${if (reply.isError) " error" else ""}")
         return reply
     }

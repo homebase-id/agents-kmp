@@ -120,7 +120,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | sessionMaxTurns | start fresh after this many jobs in one session | 30 |
 | timezone | IANA zone id (e.g. `Europe/Oslo`) used for schedule times; invalid is a startup error | system zone |
 | maxJobsPerDay | operator jobs per day PER OPERATOR (keyed by the server-set sender, persisted in `jobs.txt`; separate from `maxRunsPerDay`) | 20 |
-| operatorSettleMs | an operator job waits this long after its last trigger before it starts; more messages from the same operators in that conversation join the waiting job (one run, one reply, one job charge) and restart the wait. Milliseconds or a duration (`3s`); `0` starts at once | 3000 |
+| operatorSettleMs | an operator job waits this long after its last trigger before it starts; more messages from the same operators in that conversation join the waiting job (one run, one reply, one job charge) and restart the wait. Milliseconds or a duration (`3s`); `0` starts at once | 1000 |
 | bot | true for a bot identity | false |
 | owner | odinId allowed to summon the bot. With `operatorBrain` it is also who the bot reaches out to (see Reaching the owner); it must be listed in `operators` or that feature stays off with a warning | none |
 | listenRooms | bot only: comma list of conversation uuids where untagged messages may also get a reply (locked tier, model may answer `PASS` to stay quiet); must also be allowed by `allowConversations` | none |
@@ -687,12 +687,14 @@ Nothing is published until an operator approves that exact post in chat. The ope
 must resolve, symlinks followed, inside `<operatorCwd>/posts/` and hold `post.json`; symlinks inside it are refused. The
 chat-agent itself, not the brain, then sends the slides (4 per message) and a text with the channels, title, caption, the
 approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces
-an older pending one. `@<nick> approvals` lists this conversation's requests.
+an older pending one. `@<nick> approvals` lists this conversation's requests. One message can decide several:
+`@<nick> approve <id> <id>` (commas work too) or `@<nick> approve all` (every pending request in this conversation); each id
+gets its own result line. `reject` takes the same forms.
 
 Only an operator (the server-set sender, as for `cancel`) can approve or reject, and only in the conversation the request was
 made in. The bot identity never can, so neither can anything the brain sends through the tools; a non-operator gets
 `only an operator can approve or reject posts`. For the `me` profile the owner shares the bot's identity, so another
-operator has to approve. These commands are handled in code and never reach the brain.
+operator has to approve. These commands are handled in code and never reach the brain; when an approve newly approves at least one request (and jobs are enabled), the chat-agent then submits an operator job for the approving operator in that conversation, naming the approved ids and telling the brain to finish any prep, call `publish_post` for each, and reply once (job limits apply; reject never does).
 
 The approval is bound to a SHA-256 over every file in the dir (sorted by path) except `post.json`, plus the canonical JSON of
 `post.json`'s `text`, `channels`, `title`, `alt` and `slides`. Other `post.json` fields (`approved_by`, `buffer`, ...) do not

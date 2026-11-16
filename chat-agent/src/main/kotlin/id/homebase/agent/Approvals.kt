@@ -226,7 +226,7 @@ class ApprovalGate(
             log("approval ${a.id} dropped: the request could not be sent (${e.message})")
             throw e
         }
-        return ToolReply("approval ${a.id} requested. An operator must send '@$nickname approve ${a.id}' in this chat; then call publish_post with id ${a.id}. Any change to the post after this needs a new request.")
+        return ToolReply("approval ${a.id} requested. An operator must send '@$nickname approve ${a.id}' in this chat (several ids in one message, or 'approve all', also work); once one does, you are woken with a new message naming the approved id(s), so do not wait or poll: end this turn, then call publish_post with id ${a.id} when woken. Any change to the post after this needs a new request.")
     }
 
     private fun approvalText(a: Approval, post: JsonObject, slides: Int): String {
@@ -246,6 +246,12 @@ class ApprovalGate(
             append("Publish exactly this: @$nickname approve ${a.id}\nDiscard it: @$nickname reject ${a.id}")
         }
     }
+
+    // "all" = every pending request in this conversation, as listed now; anything else is taken as typed
+    fun ids(conversation: Uuid, ids: List<String>): List<String> =
+        if (ids.singleOrNull()?.equals("all", ignoreCase = true) == true)
+            store.list(conversation).filter { it.status == ApprovalStatus.PENDING }.map { it.id }.ifEmpty { listOf("all") }
+        else ids
 
     fun approve(conversation: Uuid, id: String, by: OdinId): String {
         val a = store.find(conversation, id) ?: return "no approval request $id in this conversation"

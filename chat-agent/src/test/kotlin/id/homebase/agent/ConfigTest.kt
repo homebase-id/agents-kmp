@@ -32,7 +32,7 @@ class ConfigTest {
 
     @Test
     fun operatorSettleMsDefaultsAndParses() {
-        assertEquals(3_000L, parseConfig("", owner).operatorSettleMs)
+        assertEquals(1_000L, parseConfig("", owner).operatorSettleMs)
         assertEquals(0L, parseConfig("operatorSettleMs=0", owner).operatorSettleMs)
         assertEquals(1_500L, parseConfig("operatorSettleMs=1500", owner).operatorSettleMs)
         assertEquals(5_000L, parseConfig("operatorSettleMs=5s", owner).operatorSettleMs)

@@ -9,7 +9,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -19,6 +23,7 @@ class ApprovalsTest {
     private val rando = OdinId("rando.example.com")
     private val room = Uuid.random()
     private val room2 = Uuid.random()
+    private val scope = CoroutineScope(Dispatchers.Default)
 
     private class Backend(override val approvals: ApprovalScope?) : AgentBackend {
         override val allowlist: Allowlist = Allowlist.default(OdinId("owner.example.com"))
@@ -35,7 +40,7 @@ class ApprovalsTest {
         }
     }
 
-    private inner class Rig(publishCommand: String? = "echo ran >> \"\$COUNT\"; ls {dir}; echo \"env=\$POST_DIR\"", operators: Set<OdinId> = setOf(op)) {
+    private inner class Rig(publishCommand: String? = "echo ran >> \"\$COUNT\"; ls {dir}; echo \"env=\$POST_DIR\"", operators: Set<OdinId> = setOf(op), jobs: JobRunner? = null) {
         val cwd: File = Files.createTempDirectory("approvals").toFile()
         val count = File(cwd, "count")
         val logs = mutableListOf<String>()
@@ -51,7 +56,7 @@ class ApprovalsTest {
             File(post, "slide-02.png").writeBytes(byteArrayOf(4, 5, 6))
             val allow = Allowlist(setOf(room, room2), null, Kind.BOT)
             allow.learn(listOf(ConversationInfo(room, "r", listOf(self, op, rando)), ConversationInfo(room2, "r2", listOf(self, op))))
-            harness = TestHarness(AgentConfig(allowlist = allow, operators = operators, operatorBrain = "x"), identity = self.toString(), approvals = gate)
+            harness = TestHarness(AgentConfig(allowlist = allow, operators = operators, operatorBrain = "x"), identity = self.toString(), approvals = gate, jobs = jobs)
         }
 
         fun backend(conversation: Uuid = room) = Backend(ApprovalScope(gate, conversation, op.toString()))
@@ -129,16 +134,43 @@ class ApprovalsTest {
 
     @Test
     fun operatorApproves() = runBlocking<Unit> {
-        val r = Rig()
+        val r = Rig(jobs = JobRunner(scope, JobLedger(null, 10), prefix = ""))
         val id = r.request()
         assertEquals("approval approve", r.say(op, "@quagmire approve $id"))
-        assertEquals("approved $id (launch)", r.harness.replies.last())
+        assertEquals("approved $id (launch)", r.harness.replies.first())
         assertEquals(ApprovalStatus.APPROVED, r.status(id))
         assertEquals(op.toString(), r.store.list(room).single().decidedBy)
         assertTrue(r.logs.any { it.contains("approval $id approved by $op") })
-        assertEquals(0, r.harness.brainRuns)
+        // the approval wakes the brain once, as an operator job, to finish and publish
+        withTimeout(5_000) { while (r.harness.brainRuns == 0 || "pong" !in r.harness.replies) delay(20) }
+        assertEquals(1, r.harness.brainRuns)
+        assertEquals(Tier.OPERATOR, r.harness.tiers.single())
+        val prompt = r.harness.prompts.single()
+        assertTrue(prompt.contains("just approved $id") && prompt.contains("publish_post"), prompt)
         r.say(op, "@quagmire approvals")
         assertTrue(r.harness.replies.last().contains("$id approved launch"), r.harness.replies.last())
+        // nothing newly approved (already approved) or a reject: no job
+        r.say(op, "@quagmire approve $id")
+        r.say(op, "@quagmire reject $id")
+        delay(200)
+        assertEquals(1, r.harness.brainRuns)
+    }
+
+    @Test
+    fun oneMessageApprovesSeveralIdsOrAll() = runBlocking<Unit> {
+        val r = Rig()
+        File(r.cwd, "posts/two").mkdirs(); File(r.cwd, "posts/two/$POST_FILE").writeText("""{"text":"Two","channels":["linkedin"],"title":"Two"}""")
+        File(r.cwd, "posts/three").mkdirs(); File(r.cwd, "posts/three/$POST_FILE").writeText("""{"text":"Three","channels":["linkedin"],"title":"Three"}""")
+        val a = r.request(); val b = r.request(dir = "posts/two"); val c = r.request(dir = "posts/three")
+        r.say(op, "@quagmire approve $a, $b nope")
+        assertEquals(listOf(ApprovalStatus.APPROVED, ApprovalStatus.APPROVED, ApprovalStatus.PENDING), listOf(r.status(a), r.status(b), r.status(c)))
+        assertTrue(r.harness.replies.last().contains("no approval request nope"), r.harness.replies.last())
+        r.say(op, "@quagmire approve all")
+        assertEquals(ApprovalStatus.APPROVED, r.status(c))
+        assertEquals("approved $c (three)", r.harness.replies.last())
+        r.say(op, "@quagmire approve all")
+        assertTrue(r.harness.replies.last().contains("no approval request all"), r.harness.replies.last())
+        assertEquals(0, r.harness.brainRuns)
     }
 
     @Test

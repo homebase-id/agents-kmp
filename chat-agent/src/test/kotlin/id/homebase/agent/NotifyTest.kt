@@ -69,7 +69,7 @@ class NotifyTest {
     private fun TestScope.rig(
         policy: NotifyPolicy = NotifyPolicy(zone = ZoneOffset.UTC),
         tts: Boolean = false,
-        dir: File = Files.createTempDirectory("quag-notify").toFile(),
+        dir: File = Files.createTempDirectory("agent-notify").toFile(),
         scope: CoroutineScope = backgroundScope,
     ) = Rig(scope, { base + testScheduler.currentTime }, dir, dm, owner, policy, tts).also { it.notifier.start() }
 
@@ -246,7 +246,7 @@ class NotifyTest {
 
     @Test
     fun dailyCallBudgetCapsCallsAndPersists() = runTest {
-        val dir = Files.createTempDirectory("quag-notify").toFile()
+        val dir = Files.createTempDirectory("agent-notify").toFile()
         val policy = NotifyPolicy(maxCallsPerDay = 2, zone = ZoneOffset.UTC)
         val r = rig(policy, dir = dir)
         for (i in 1..3) {
@@ -300,7 +300,7 @@ class NotifyTest {
 
     @Test
     fun escalationsSurviveARestart() = runTest {
-        val dir = Files.createTempDirectory("quag-notify").toFile()
+        val dir = Files.createTempDirectory("agent-notify").toFile()
         val before = crashable()
         val a = rig(dir = dir, scope = before)
         a.notifier.notify("pending", Urgency.URGENT, "p")
@@ -320,7 +320,7 @@ class NotifyTest {
 
     @Test
     fun anOverdueEscalationWaitsAGraceAfterRestartThenCalls() = runTest {
-        val dir = Files.createTempDirectory("quag-notify").toFile()
+        val dir = Files.createTempDirectory("agent-notify").toFile()
         val before = crashable()
         val a = rig(dir = dir, scope = before)
         a.notifier.notify("late", Urgency.URGENT, "p")
@@ -337,7 +337,7 @@ class NotifyTest {
 
     @Test
     fun escalationsOlderThanADayAreDroppedOnStart() = runTest {
-        val dir = Files.createTempDirectory("quag-notify").toFile()
+        val dir = Files.createTempDirectory("agent-notify").toFile()
         val old = Uuid.random()
         File(dir, "escalations.json").writeText("""[{"id":"aa","messageId":"$old","sentAt":${base - 25 * 60 * minute},"text":"stale","source":"s"}]""")
         val r = rig(dir = dir)
@@ -418,7 +418,7 @@ class NotifyTest {
 
     @Test
     fun theToolSendsAnyFileThroughTheBackendToTheOwnerConversation() = runTest {
-        val files = Files.createTempDirectory("quag-files").toFile()
+        val files = Files.createTempDirectory("agent-files").toFile()
         File(files, "report.pdf").writeBytes(ByteArray(10) { 1 })
         File(files, "note.m4a").writeBytes(ByteArray(10) { 2 })
         val r = rig()

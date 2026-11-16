@@ -147,7 +147,7 @@ class ViewOnceTest {
 
     @Test
     fun anEphemeralAttachmentIsNeverWrittenAndTheClaudeTranscriptIsOff() = runBlocking<Unit> {
-        val dir = Files.createTempDirectory("quag-vo").toFile()
+        val dir = Files.createTempDirectory("agent-vo").toFile()
         val script = File(dir, "brain.sh").apply {
             writeText("if [ -z \"\$CHAT_AGENT_ATTACHMENTS\" ]; then a=none; else a=files; fi\ncat >/dev/null\nprintf '{\"type\":\"result\",\"result\":\"%s %s\"}\\n' \"\$a\" \"\$*\"\n")
         }
@@ -169,7 +169,7 @@ class ViewOnceTest {
     private inner class Fake(
         override val allowlist: Allowlist = Allowlist.default(owner).copy(self, false),
         override val filesDir: File? = null,
-        override val ffmpeg: Ffmpeg = Ffmpeg("/nonexistent-dir-for-quag"),
+        override val ffmpeg: Ffmpeg = Ffmpeg("/nonexistent-dir-for-agent"),
         val delegate: Boolean = false,
     ) : AgentBackend {
         val sent = CopyOnWriteArrayList<Pair<ViewOnceDescriptor, suspend (KeyHeader, JvmFileOperationsProvider) -> StagedBundle>>()
@@ -185,7 +185,7 @@ class ViewOnceTest {
         }
     }
 
-    private fun root() = Files.createTempDirectory("quag-vo-send").toFile().apply {
+    private fun root() = Files.createTempDirectory("agent-vo-send").toFile().apply {
         val png = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", it) }
         File(this, "pic.png").writeBytes(png.toByteArray())
         File(this, "doc.pdf").writeBytes("%PDF-1.4\n".toByteArray())

@@ -17,6 +17,7 @@ import java.io.File
 import kotlin.uuid.Uuid
 import id.homebase.api.client.KeyHeader
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,7 +34,48 @@ fun ChatMsg.agentUiCard(): AgentUiDescriptor? =
 fun ChatMsg.agentUiAction(): AgentUiActionDescriptor? =
     (MessageContentParser.parse(dataType, rawContent) as? MessageContent.AgentUiAction)?.descriptor
 
+private val NODE_TYPES = listOf(
+    "card", "row", "column", "list", "text", "image", "chip", "divider", "table", "progress",
+    "button", "toggle", "textInput", "select", "multiSelect",
+)
+
+/** Names the node and field behind the common tree mistakes, which the validator reports only as "nothing to show" or not at all; null when none is found. */
+fun treeMistake(tree: ByteArray, imageKeys: Set<String>): String? {
+    val root = runCatching { Json.parseToJsonElement(tree.decodeToString()) }.getOrNull() as? JsonObject ?: return null
+    val nodes = root["nodes"] as? JsonArray ?: return null
+    for (element in nodes) {
+        val node = element as? JsonObject ?: continue
+        fun str(key: String) = (node[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val id = str("id") ?: continue
+        val type = str("type") ?: return "node $id has no type; use one of ${NODE_TYPES.joinToString()}"
+        val at = "node $id ($type)"
+        when (type) {
+            !in NODE_TYPES -> return "node $id has unknown type \"$type\"; use one of ${NODE_TYPES.joinToString()}"
+            "text" -> if (str("markdown").isNullOrBlank()) {
+                return if ("text" in node) "$at puts its text in `text`, which is ignored; put the text in markdown" else "$at has no markdown; put the text in markdown"
+            }
+            "button" -> {
+                if (str("label").isNullOrBlank()) return "$at has no label"
+                val action = node["action"] as? JsonObject
+                if ((action?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content.isNullOrBlank()) {
+                    return "$at has no action; give it \"action\":{\"id\":\"<action id>\"}"
+                }
+            }
+            "image" -> {
+                val key = str("payloadKey") ?: return "$at has no payloadKey"
+                if (key !in imageKeys) {
+                    val known = if (imageKeys.isEmpty()) "this card has no images" else "use one of ${imageKeys.sorted().joinToString()}"
+                    return "$at payloadKey $key is out of range; $known"
+                }
+                if (str("alt").isNullOrBlank()) return "$at has no alt"
+            }
+        }
+    }
+    return null
+}
+
 fun requireValidTree(tree: ByteArray, imageKeys: Set<String>) {
+    treeMistake(tree, imageKeys)?.let { throw IllegalArgumentException("tree is invalid: $it") }
     val result = AgentUiTree.decode(tree, imageKeys)
     if (result is AgentUiTreeResult.Invalid) throw IllegalArgumentException("tree is invalid: ${result.reason}")
     val overflowing = (result as AgentUiTreeResult.Valid).tree.overBudgetActions()
@@ -166,9 +208,11 @@ suspend fun editUiCommand(profile: String, conversation: Uuid?, messageId: Strin
 
 private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <file.json> required")).readBytes()
 
+private const val AGENT_UI_RULES = "The tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. Rules: text uses `markdown` (never `text`, which is ignored); a button needs a `label` and an `action` with an `id`; an image's payloadKey must name one of the card's images; buttons take a `style` (filled, tonal, outlined, text, destructive): one filled primary action per card, tonal or outlined secondaries, destructive for discard or delete, text for minor ones; a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused."
+
 fun agentUiTools(): List<ToolDef> = listOf(
     ToolDef(
-        SEND_UI_TOOL, "Send an interactive card: a flat list of native blocks (card, row, column, list, text, image, chip, table, progress, button, toggle, textInput, select, multiSelect). Prefer a card over text for any structured reply: options or choices, a status, a plan, results with several items, anything with images; use plain text only for short conversational answers. Taps come back to you as card actions. Returns the card's message id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. Rules: buttons take a `style` (filled, tonal, outlined, text, destructive): one filled primary action per card, tonal or outlined secondaries, destructive for discard or delete, text for minor ones; text uses `markdown` (never `text`); a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused. The card is your reply: put everything in it and, once it is sent, output exactly $NO_REPLY instead of restating it (any closing text is dropped).",
+        SEND_UI_TOOL, "Send an interactive card built from native blocks. Prefer a card over text for any structured reply: options or choices, a status, a plan, results with several items, anything with images; use plain text only for short conversational answers. Taps come back to you as card actions. Returns the card's message id. $AGENT_UI_RULES The card is your reply: put everything in it and, once it is sent, output exactly $NO_REPLY instead of restating it (any closing text is dropped).",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
             put("tree", buildJsonObject { put("type", "object"); put("description", "Flat node list, children are ids: {\"root\":\"c\",\"nodes\":[{\"id\":\"c\",\"type\":\"card\",\"children\":[\"t\",\"b\"]},{\"id\":\"t\",\"type\":\"text\",\"markdown\":\"Post this?\"},{\"id\":\"b\",\"type\":\"button\",\"label\":\"Approve\",\"style\":\"filled\",\"action\":{\"id\":\"approve\",\"include\":[\"inputId\"]}}]}") })
@@ -179,11 +223,11 @@ fun agentUiTools(): List<ToolDef> = listOf(
         listOf("conversationId", "tree", "fallback"), stdio = false, write = true,
     ) { b, a -> toolSendUi(b, a) },
     ToolDef(
-        EDIT_UI_TOOL, "Replace the tree of one of your cards and bump its rev, so actions on the old version are stale. After a terminal action, edit the card to remove its buttons.",
+        EDIT_UI_TOOL, "Replace the whole tree of one of your cards and bump its rev, so actions on the old version are stale; send every node again, not just the changed ones. After a terminal action, edit the card to remove its buttons. $AGENT_UI_RULES",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
             put("messageId", MESSAGE_PROP)
-            put("tree", buildJsonObject { put("type", "object"); put("description", "The whole new tree; image payloadKeys must be ones the card was sent with") })
+            put("tree", buildJsonObject { put("type", "object"); put("description", "The whole new tree, same shape as $SEND_UI_TOOL's; image payloadKeys must be ones the card was sent with") })
             put("fallback", buildJsonObject { put("type", "string"); put("description", "New fallback text, default unchanged") })
             put("title", buildJsonObject { put("type", "string"); put("description", "New title, default unchanged") })
         },

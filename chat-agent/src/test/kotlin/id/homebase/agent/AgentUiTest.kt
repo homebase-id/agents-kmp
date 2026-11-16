@@ -72,13 +72,47 @@ class AgentUiTest {
     @Test
     fun sendUiRefusesAnInvalidTreeWithTheDecodeReason() = runBlocking {
         val fake = Fake()
-        val dup = toolSendUi(fake, args("tree" to """{"root":"a","nodes":[{"id":"a","type":"text"},{"id":"a","type":"text"}]}""", "fallback" to "x"))
+        val dup = toolSendUi(fake, args("tree" to """{"root":"a","nodes":[{"id":"a","type":"text","markdown":"x"},{"id":"a","type":"text","markdown":"y"}]}""", "fallback" to "x"))
         assertTrue(dup.isError)
         assertEquals("refused: tree is invalid: duplicate id", dup.text)
         val noRoot = toolSendUi(fake, args("tree" to """{"root":"zz","nodes":[]}""", "fallback" to "x"))
         assertEquals("refused: tree is invalid: root missing", noRoot.text)
         assertTrue(toolSendUi(fake, args("tree" to tree)).isError)
         assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test
+    fun aRefusedTreeNamesTheOffendingNodeAndField() = runBlocking {
+        val fake = Fake()
+        fun refusal(nodes: String) = runBlocking { toolSendUi(fake, args("tree" to """{"root":"c","nodes":[{"id":"c","type":"card","children":["x"]},$nodes]}""", "fallback" to "x")).text }
+        assertEquals("refused: tree is invalid: node t0 (text) puts its text in `text`, which is ignored; put the text in markdown", refusal("""{"id":"t0","type":"text","text":"Hello"}"""))
+        assertEquals("refused: tree is invalid: node t0 (text) has no markdown; put the text in markdown", refusal("""{"id":"t0","type":"text"}"""))
+        assertEquals("refused: tree is invalid: node b (button) has no label", refusal("""{"id":"b","type":"button","action":{"id":"go"}}"""))
+        assertTrue(refusal("""{"id":"b","type":"button","label":"Go"}""").startsWith("refused: tree is invalid: node b (button) has no action"))
+        assertEquals("refused: tree is invalid: node i (image) payloadKey chat_web2 is out of range; this card has no images", refusal("""{"id":"i","type":"image","payloadKey":"chat_web2","alt":"a"}"""))
+        assertTrue(refusal("""{"id":"z","type":"banner"}""").startsWith("refused: tree is invalid: node z has unknown type \"banner\"; use one of card, row"))
+        assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test
+    fun editUiNamesTheOffendingNodeAndImagesOutOfRange() = runBlocking {
+        val c = card(rev = 0)
+        val fake = Fake(listOf(c))
+        val reply = toolEditUi(fake, args("messageId" to c.id.toString(), "tree" to """{"root":"t0","nodes":[{"id":"t0","type":"text","text":"Updated"}]}"""))
+        assertEquals("refused: tree is invalid: node t0 (text) puts its text in `text`, which is ignored; put the text in markdown", reply.text)
+        assertEquals("node i (image) payloadKey chat_web3 is out of range; use one of chat_web0, chat_web1",
+            treeMistake("""{"root":"i","nodes":[{"id":"i","type":"image","payloadKey":"chat_web3","alt":"a"}]}""".encodeToByteArray(), setOf("chat_web1", "chat_web0")))
+        assertEquals(null, treeMistake(tree.encodeToByteArray(), emptySet()))
+        assertTrue(fake.edits.isEmpty())
+    }
+
+    @Test
+    fun editUiSharesTheSchemaRulesOfSendUi() {
+        val (send, edit) = agentUiTools().let { tools -> tools.first { it.name == SEND_UI_TOOL } to tools.first { it.name == EDIT_UI_TOOL } }
+        assertTrue(edit.description.contains("text uses `markdown` (never `text`"), edit.description)
+        assertTrue(edit.description.contains("Replace the whole tree") && edit.description.contains("rev"))
+        val rules = "Full reference: chat-kmp/AGENT_UI_GUIDE.md"
+        assertTrue(send.description.contains(rules) && edit.description.contains(rules))
     }
 
     @Test

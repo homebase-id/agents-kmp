@@ -160,7 +160,7 @@ def parse(body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "quag-tts"
+    server_version = "agent-tts"
 
     def log_message(self, fmt, *args):
         log("%s %s" % (self.command, fmt % args))

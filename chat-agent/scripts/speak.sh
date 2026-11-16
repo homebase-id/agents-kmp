@@ -2,7 +2,7 @@
 # usage: speak.sh <text file> <out file>   (agent.conf: tts=/path/to/speak.sh)
 # Writes an MPEG-4/AAC .m4a voice note (48 kHz mono, what the apps record; see the transcribe.sh header).
 # The agent passes TTS_VOICE, TTS_PRESET (stable|expressive), TTS_REFERENCE and TTS_REFERENCE_TEXT in the environment.
-# Backend A (sidecar): TTS_SOCKET=/run/quag-tts/tts.sock, see deploy/tts/. Needs curl and jq.
+# Backend A (sidecar): TTS_SOCKET=/run/agent-tts/tts.sock, see deploy/tts/. Needs curl and jq.
 # Backend B (local):   TTS_CMD, e.g. "uv run --project ~/Github/kittytts-voice-exp python speak.py"; it is run as
 #                      $TTS_CMD "<text>" -o <wav> [--voice V] [--preset P] [--reference R] [--reference-text T].
 # Env: TTS_RUN_SECONDS (default 230, sidecar request limit; keep it under the agent's ttsTimeout).

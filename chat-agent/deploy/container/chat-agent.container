@@ -2,7 +2,7 @@
 # Only the lines that matter for voice and calls are shown; merge them into the existing file.
 [Unit]
 Description=Homebase chat agent
-After=network-online.target quag-tts.socket
+After=network-online.target agent-tts.socket
 Wants=network-online.target
 
 [Container]
@@ -11,8 +11,8 @@ Image=localhost/chat-agent:CHANGE_ME
 PodmanArgs=--memory=4g --cpus=4
 Volume=%h/.local/share/homebase-chat-agent:/data:Z
 # TTS sidecar socket (deploy/tts/): speak.sh posts to it with curl --unix-socket
-Volume=%t/quag-tts:/run/quag-tts
-Environment=TTS_SOCKET=/run/quag-tts/tts.sock
+Volume=%t/agent-tts:/run/agent-tts
+Environment=TTS_SOCKET=/run/agent-tts/tts.sock
 # Calls need the websocket: leave transport at auto (or websocket) in agent.conf. Outbound UDP must work for the call media.
 
 [Service]

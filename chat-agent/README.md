@@ -267,12 +267,12 @@ request at a time with at most 2 waiting (503 beyond), refuses text over 600 cha
 `speak.py` in the experiment repo (they were written without access to it).
 
     mkdir -p ~/.config/systemd/user
-    cp deploy/tts/quag-tts.socket deploy/tts/quag-tts.service ~/.config/systemd/user/   # edit the paths in ExecStart/WorkingDirectory
+    cp deploy/tts/agent-tts.socket deploy/tts/agent-tts.service ~/.config/systemd/user/   # edit the paths in ExecStart/WorkingDirectory
     systemctl --user daemon-reload
-    systemctl --user enable --now quag-tts.socket
+    systemctl --user enable --now agent-tts.socket
     python3 -m py_compile deploy/tts/tts-server.py                                       # manual syntax check, gradle does not run it
 
-Container (quadlet): `Volume=%t/quag-tts:/run/quag-tts` and `Environment=TTS_SOCKET=/run/quag-tts/tts.sock`; agent.conf gets
+Container (quadlet): `Volume=%t/agent-tts:/run/agent-tts` and `Environment=TTS_SOCKET=/run/agent-tts/tts.sock`; agent.conf gets
 `tts=/opt/chat-agent/scripts/speak.sh`. `speak.sh` needs `curl`, `jq` and `ffmpeg`, posts to the socket and converts the wav to
 m4a/AAC 48 kHz mono. Without a socket, `TTS_CMD` runs a local synthesizer instead. `TTS_RUN_SECONDS` (default 230) must stay
 below `ttsTimeout`.
@@ -409,7 +409,7 @@ are passed to it as the same `TTS_*` environment variables and can be ignored.
 TTS stays on the host (the sidecar above), so the image does not grow and stays inside the 4 GB cap. `deploy/container/chat-agent.container`
 is a commented quadlet with the additions for voice and calls:
 
-- `Volume=%t/quag-tts:/run/quag-tts` and `Environment=TTS_SOCKET=/run/quag-tts/tts.sock` (from the TTS sidecar section);
+- `Volume=%t/agent-tts:/run/agent-tts` and `Environment=TTS_SOCKET=/run/agent-tts/tts.sock` (from the TTS sidecar section);
 - calls use the websocket, so `transport=auto` (the default) or `websocket` in agent.conf; `transport=poll` keeps calls off;
 - the call audio is peer-to-peer or relayed by the identity server's TURN, so the container needs outbound UDP; with rootless podman's
   default `pasta` networking nothing extra is needed. A fixed memory limit of `--memory=4g --cpus=4` is enough for the agent, whisper and a fast `callTts`.

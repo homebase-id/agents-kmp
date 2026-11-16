@@ -1,0 +1,10 @@
+[Unit]
+Description=Agent voice (KittenTTS sidecar socket)
+
+[Socket]
+ListenStream=%t/agent-tts/tts.sock
+DirectoryMode=0750
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

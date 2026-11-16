@@ -572,7 +572,7 @@ class TypedToolsTest {
 
     @Test
     fun mediaRepliesCarryTheQuotedPreview() = runBlocking<Unit> {
-        val dir = Files.createTempDirectory("quag-reply").toFile()
+        val dir = Files.createTempDirectory("agent-reply").toFile()
         try {
             File(dir, "a.txt").writeText("hi")
             File(dir, "v.m4a").writeBytes(ByteArray(64))

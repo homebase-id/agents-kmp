@@ -1,8 +1,8 @@
-# ~/.config/systemd/user/quag-tts.service   (started by quag-tts.socket on the first request, exits when idle)
+# ~/.config/systemd/user/agent-tts.service   (started by agent-tts.socket on the first request, exits when idle)
 [Unit]
-Description=Quagmire voice (KittenTTS sidecar)
-Requires=quag-tts.socket
-After=quag-tts.socket
+Description=Agent voice (KittenTTS sidecar)
+Requires=agent-tts.socket
+After=agent-tts.socket
 
 [Service]
 Type=simple

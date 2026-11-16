@@ -16,6 +16,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 const val SESSION_PLACEHOLDER = "{session}"
+const val JSON_OUTPUT_FLAG = "--output-format json"
 const val DEFAULT_SESSION_MAX_TOKENS = 60_000
 const val DEFAULT_SESSION_MAX_TURNS = 30
 const val NOTES_LINES = 40
@@ -101,7 +102,7 @@ class SessionStore(
     private val records = LinkedHashMap<String, SessionRecord>()
 
     class Plan(val decision: SessionDecision, val notes: String?) {
-        val flags get() = "--output-format json" + (decision.resumeId?.let { " --resume $it" } ?: "")
+        val flags get() = JSON_OUTPUT_FLAG + (decision.resumeId?.let { " --resume $it" } ?: "")
     }
 
     init {

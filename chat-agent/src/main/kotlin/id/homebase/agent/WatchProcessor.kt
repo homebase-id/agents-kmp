@@ -3,6 +3,7 @@ package id.homebase.agent
 import id.homebase.api.common.OdinId
 import id.homebase.api.util.truncateToCodePoints
 import id.homebase.chat.services.ChatProtocol
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -10,6 +11,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private const val MAX_ATTEMPTS = 2
 private const val NOTICE_CONTEXT_CODEPOINTS = 500
@@ -504,7 +506,7 @@ class WatchProcessor(
         }
     }
 
-    private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null, restarted: Boolean = false): Prepared {
+    private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null, restarted: Boolean = false, steering: Boolean = false): Prepared {
         val members = allow.info(conversation)?.members
         val noteToSelf = isNoteToSelf(conversation)
         val shared = tier == Tier.OPERATOR && config.operatorContext == OperatorContext.ALL && !trust.fullyTrusted(members, noteToSelf, conversation)
@@ -529,6 +531,7 @@ class WatchProcessor(
             peersPromptLine(config.peers).takeIf { tier == Tier.OPERATOR && config.peers.isNotEmpty() && leaseFor != null && handoff == null },
             REFERENCE_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && leaseFor != null },
             PROGRESS_PROMPT_LINE.takeIf { progress },
+            STEER_PROMPT_LINE.takeIf { steering },
             RESTARTED_PROMPT_LINE.takeIf { restarted },
         ).joinToString("\n").ifEmpty { null }
         val ctx = listOfNotNull(context(conversation), noticeLine).joinToString("\n").ifEmpty { null }
@@ -546,11 +549,17 @@ class WatchProcessor(
         handoff: String? = null,
         // > 0: a re-run of a request a restart dropped
         attempt: Int = 0,
+        // real chat triggers (not synthetic ones): may be sent into this conversation's running chat job (operatorSteer)
+        steerable: Boolean = false,
         done: (String) -> Unit,
     ) {
         // a later trigger can join while the job waits, so the prompt is built when it starts (fresh history then; drop this tick's copy)
         fetched.remove(conversation)
         if (schedule == null && handoff == null && attempt == 0 && runner.merge(conversation, operators, sorted)) return done("job")
+        // attachments need the job's loader, so a message carrying one still makes a follow-up job
+        if (steerable && config.operatorSteer && runner.busy(conversation, scheduled = false) && sorted.none { m -> m.payloads.orEmpty().any { it.key != ChatProtocol.DefaultPayloadKey } } &&
+            runner.steer(conversation, operators, sorted, steerPrompt(expandAll(sorted)))) return done("steered")
+        val steer = Steer().takeIf { config.operatorSteer && schedule == null && handoff == null }
         val triggers = ArrayList<ChatMsg>()
         // view-once bytes a locked run kept for these triggers move to the job, so settling them does not wipe them first
         val held = java.util.concurrent.ConcurrentHashMap<Uuid, List<Attachment>>()
@@ -586,14 +595,15 @@ class WatchProcessor(
             join = join.takeIf { handoff == null },
             triggers = sorted.map { it.id },
             attempt = attempt,
+            steer = steer,
             work = {
                 val all = synchronized(triggers) { triggers.distinctBy { it.id }.sortedBy { it.userDate } }
                 var prepared: Prepared? = null
                 val lease = leaseFor?.invoke(conversation, Tier.OPERATOR, effectiveSender(all.last()))
                 live = lease
                 try {
-                    prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null, handoff = handoff, restarted = attempt > 0)
-                    runOperator(conversation, prepared, lease, scheduled = schedule != null).also {
+                    prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null, handoff = handoff, restarted = attempt > 0, steering = steer != null)
+                    withContext(steer ?: EmptyCoroutineContext) { runOperator(conversation, prepared, lease, scheduled = schedule != null) }.also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
                         carded = it is BrainOutcome.Output && (lease?.cards ?: 0) > 0
                     }
@@ -762,7 +772,7 @@ class WatchProcessor(
             if (ok.isEmpty()) return
             sorted = ok
             val operators = ok.map { effectiveSender(it).toString() }.toSet()
-            return submitJob(jobs, sorted, conversation, operators, announce = { safeReply(conversation, it) }) { done(sorted, it) }
+            return submitJob(jobs, sorted, conversation, operators, announce = { safeReply(conversation, it) }, steerable = true) { done(sorted, it) }
         }
         if (mode == Cue.LISTEN && clock() - (lastListen[conversation] ?: Long.MIN_VALUE / 2) < config.listenCooldownMs) return done(sorted, "skip: listen cooldown")
         val authors = sorted.map { it.author.toString() }.toSet()

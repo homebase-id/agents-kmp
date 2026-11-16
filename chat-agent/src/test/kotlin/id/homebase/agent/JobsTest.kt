@@ -11,6 +11,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -29,6 +30,7 @@ class JobsTest {
         val self: OdinId, val op: OdinId, val rando: OdinId, val dm: Uuid, val dm2: Uuid, scope: CoroutineScope,
         maxJobs: Int = 10,
         settleMs: Long = 0,
+        steer: Boolean = false,
         val operatorWork: suspend (String) -> BrainOutcome,
     ) {
         val started = CopyOnWriteArrayList<String>()
@@ -40,7 +42,7 @@ class JobsTest {
         init {
             val allow = Allowlist(setOf(dm, dm2), null, Kind.BOT)
             allow.learn(listOf(ConversationInfo(dm, "dm", listOf(self, op)), ConversationInfo(dm2, "dm2", listOf(self, rando))))
-            val config = AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x", maxJobsPerDay = maxJobs)
+            val config = AgentConfig(allowlist = allow, operators = setOf(op), operatorBrain = "x", maxJobsPerDay = maxJobs, operatorSteer = steer)
             harness = TestHarness(
                 config, identity = self.toString(),
                 jobs = JobRunner(scope, JobLedger(null, maxJobs), prefix = "", settleMs = settleMs),
@@ -54,7 +56,7 @@ class JobsTest {
         fun texts() = replies.map { it.second }
     }
 
-    private fun rig(maxJobs: Int = 10, settleMs: Long = 0, work: suspend (String) -> BrainOutcome) = Rig(self, op, rando, dm, dm2, scope, maxJobs, settleMs, work)
+    private fun rig(maxJobs: Int = 10, settleMs: Long = 0, steer: Boolean = false, work: suspend (String) -> BrainOutcome) = Rig(self, op, rando, dm, dm2, scope, maxJobs, settleMs, steer, work)
 
     private suspend fun until(what: String, cond: () -> Boolean) {
         try {
@@ -508,5 +510,59 @@ class JobsTest {
             .recoverDropped(resume = { error("scheduled jobs are not re-run") }) { _, _ -> error("scheduled jobs are not announced") }
         assertTrue(logs.any { "scheduled job 1 was dropped by a restart" in it }, logs.toString())
         assertFalse(journal.exists())
+    }
+
+    // a stand-in for claude stream-json: reads the prompt line, says it is ready, waits for one more user line (the steer),
+    // then emits a result naming the STEER word it got and waits for stdin to close
+    private fun fakeStreamBrain(ready: File, args: File): String {
+        val script = File.createTempFile("brain", ".sh")
+        script.writeText(
+            """
+            echo "${'$'}*" > ${args.absolutePath}
+            read first
+            echo '{"type":"system","subtype":"init"}'
+            touch ${ready.absolutePath}
+            read second
+            word=${'$'}(printf '%s' "${'$'}second" | grep -o 'STEER[A-Z0-9]*' | head -1)
+            printf '{"type":"result","is_error":false,"result":"got %s","session_id":"s1","usage":{"input_tokens":3,"output_tokens":4},"total_cost_usd":0.01}\n' "${'$'}word"
+            cat >/dev/null
+            """.trimIndent(),
+        )
+        return "sh ${script.absolutePath}"
+    }
+
+    @Test
+    fun steerSendsIntoTheLiveRunAndClosesAfterTheResult() = runBlocking<Unit> {
+        val ready = File.createTempFile("ready", "").also { it.delete() }
+        val args = File.createTempFile("args", "")
+        val steer = Steer()
+        val run = scope.async(Dispatchers.IO + steer) {
+            runBrain(Brain(fakeStreamBrain(ready, args)), "do the thing", timeoutMs = 10_000, tier = Tier.OPERATOR, sessionFlags = "--output-format json --resume abc")
+        }
+        until("ready") { ready.exists() }
+        assertTrue(steer.send("STEERNOW instead"))
+        val out = run.await() as BrainOutcome.Output
+        assertEquals("got STEERNOW", out.stdout)
+        assertEquals("s1", out.session?.sessionId)
+        assertEquals("--input-format stream-json --output-format stream-json --verbose", args.readText().trim(), "{session}-less command still gets the stream flags")
+        assertFalse(steer.send("too late"), "after the result a message makes a follow-up job")
+    }
+
+    @Test
+    fun operatorSteerSendsMidRunMessagesIntoTheRunningJob() = runBlocking<Unit> {
+        val ready = File.createTempFile("ready", "").also { it.delete() }
+        val cmd = fakeStreamBrain(ready, File.createTempFile("args", ""))
+        val r = rig(steer = true) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR) }
+        r.say(dm, op, "@agent long task")
+        until("ready") { ready.exists() }
+        r.say(dm, op, "@agent status")
+        assertTrue(r.texts().last().startsWith("Working on job 1"), "commands are handled, never sent into the run")
+        val steered = r.say(dm, op, "@agent also STEERTWO")
+        assertEquals(listOf("steered"), steered.values.toList())
+        until("reply") { "got STEERTWO" in r.texts() }
+        delay(200)
+        assertEquals(1, r.started.size, "no follow-up job")
+        assertTrue(STEER_PROMPT_LINE in r.started.single())
+        assertFalse(r.texts().any { it.startsWith("Got it.") }, r.texts().toString())
     }
 }

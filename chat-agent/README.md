@@ -115,6 +115,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | operatorCwd | working dir of operatorBrain | inherited |
 | operatorTimeout | kill an operator job (whole process group) after this long: `90s`, `30m`, `2h`; anything else is a startup error | 30m |
 | operatorSession | `auto` or `off`. Sessions are used only when `operatorBrain` contains `{session}`; `off` makes the placeholder expand to nothing | auto |
+| operatorSteer | `true` = chat jobs run the brain in claude stream-json mode with stdin held open, so operator messages sent while a job runs reach it mid-run (see Mid-run steering); needs a claude `operatorBrain` | false |
 | sessionWarm | how long after the last job a session counts as warm (`4m`, `55m`, `1h`). Unset = derived from the previous run's cache TTL (1h cache writes: 55m, else 4m) | derived |
 | sessionMaxTokens | start fresh once the last run's context reached this many tokens | 60000 |
 | sessionMaxTurns | start fresh after this many jobs in one session | 30 |
@@ -646,7 +647,7 @@ skip) and are not repeated by the final output: if the run already sent somethin
 
 With `operatorBrain` set, an operator-tier trigger does not run inline. It becomes a background job so
 `watch` keeps answering locked-tier messages meanwhile. Only if the job is still running or waiting after two minutes does the agent post `🤖 On it, I'll get back to you shortly.`
-(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; it is skipped when the run already sent something, when the agent posted in that conversation in the last 5 minutes (an active back-and-forth), or when another job there already said so; chat-job prompts instead ask the brain to send one short, specific progress line with an ETA (via `send_message`) when the task will clearly take more than about a minute; scheduled jobs never post either; chat jobs run one at a time and the rest wait in order; scheduled jobs have their own lane (also one at a time) beside it, so a long scheduled run never holds up chat. A scheduled job starts a fresh session (seeded with the notes) and never resumes or updates the conversation's session, since a chat job may be using it; `status` lists both lanes and a bare `cancel` takes the chat job first. Messages that arrive while a job is still waiting to start (it is queued, or within `operatorSettleMs` of the last message) join it instead of becoming another job; the prompt is built when the job starts, so it sees all of them; a running job is never changed, messages sent during it make one follow-up job. When the job ends the
+(or `🤖 Got it. I'm finishing something else first, then I'll get to this.` when queued), so quick answers arrive alone; it is skipped when the run already sent something, when the agent posted in that conversation in the last 5 minutes (an active back-and-forth), or when another job there already said so; chat-job prompts instead ask the brain to send one short, specific progress line with an ETA (via `send_message`) when the task will clearly take more than about a minute; scheduled jobs never post either; chat jobs run one at a time and the rest wait in order; scheduled jobs have their own lane (also one at a time) beside it, so a long scheduled run never holds up chat. A scheduled job starts a fresh session (seeded with the notes) and never resumes or updates the conversation's session, since a chat job may be using it; `status` lists both lanes and a bare `cancel` takes the chat job first. Messages that arrive while a job is still waiting to start (it is queued, or within `operatorSettleMs` of the last message) join it instead of becoming another job; the prompt is built when the job starts, so it sees all of them; without `operatorSteer` a running job is never changed and messages sent during it make one follow-up job (with it they are sent into the run, see Mid-run steering). When the job ends the
 conversation gets the brain output (capped at 200 KB of text, tail cut with a marker) or
 `🤖 Sorry, I couldn't finish that: ...`. The job is killed with all its child processes after `operatorTimeout`.
 Operators (in a conversation that passes the allowlist) can send `@<nick> status` (running job, queue) and
@@ -663,6 +664,20 @@ old journal line gets `I restarted and lost your request. Could you send it agai
 logged: its next slot runs it. There is no grace period on stop: the running job is cut off, not waited for. A failed job's message
 is one line, stripped of robot-emoji spoofing and cut at 120 characters. `operatorBrain` is any command (prompt on stdin, reply on
 stdout), e.g. `claude -p --dangerously-skip-permissions` or `codex exec -`.
+
+### Mid-run steering (`operatorSteer=true`, claude brain)
+
+With `operatorSteer=true` a chat job (not a scheduled job or peer handoff) runs `operatorBrain` with
+`--input-format stream-json --output-format stream-json --verbose` appended (and `{session}` without its `--output-format json`),
+so do not put `--output-format` in the command yourself. The prompt is the first stdin line and stdin stays open: a message
+the same operator sends in that conversation while the job runs, which would otherwise become a follow-up job, is written to
+it as a new user turn (time, sender, reply context, text) that claude picks up at its next tool boundary, so "also do X" or
+"stop, do Y instead" change the running task. It is marked processed and journaled with the job (a restart re-runs it with
+the job), gets no ack and no job charge. The reply is the `result` of the stream's last result event (session id, usage
+and cost come from it too); stdin is closed at the first result event so the brain exits. A message sent after that, a
+message with attachments (the job's loader handles those), and operator commands (`status`, `cancel`, approve, ...) keep
+the old handling. The chat-job prompt tells the brain such messages may arrive and to run long subagents in the background
+so they can reach it.
 
 ### Operator sessions (cost-aware, claude brain)
 

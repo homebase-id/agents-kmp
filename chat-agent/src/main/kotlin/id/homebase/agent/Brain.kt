@@ -2,11 +2,15 @@ package id.homebase.agent
 
 import id.homebase.api.util.truncateToCodePoints
 import java.io.File
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -120,6 +124,47 @@ private fun killGroup(pid: Long) {
     }
 }
 
+// a chat job's live run (operatorSteer=true), carried in the coroutine context: the brain streams with stdin held open and
+// operator messages sent while it works are written to it as stream-json user turns, picked up at the next tool boundary
+class Steer : AbstractCoroutineContextElement(Steer) {
+    companion object Key : CoroutineContext.Key<Steer>
+
+    // every message sent so far: held before the process starts and replayed into a retry (a failed resume)
+    private val lines = ArrayList<String>()
+    private var input: OutputStream? = null
+    private var done = false
+
+    // false = the run already gave its result (or stdin broke): the caller makes a follow-up job instead
+    @Synchronized
+    fun send(text: String): Boolean {
+        if (done) return false
+        val line = streamJsonInput(text, emptyList())
+        input?.let { if (!write(it, line)) return false }
+        lines += line
+        return true
+    }
+
+    // the prompt goes first, outside the lock (it can be large); messages sent meanwhile are held, then replayed
+    internal fun open(out: OutputStream, prompt: String) {
+        if (!write(out, prompt)) return
+        synchronized(this) {
+            done = false
+            input = out
+            lines.forEach { write(out, it) }
+        }
+    }
+
+    // the result event (or the end of the process): no more input, and closing stdin lets the brain exit
+    @Synchronized
+    internal fun close() {
+        done = true
+        input?.let { runCatching { it.close() } }
+        input = null
+    }
+
+    private fun write(out: OutputStream, line: String) = runCatching { out.write(line.encodeToByteArray()); out.flush() }.isSuccess
+}
+
 suspend fun runBrain(
     brain: Brain,
     prompt: String,
@@ -140,20 +185,22 @@ suspend fun runBrain(
         val mcpConfig = lease?.let { writeMcpConfig(mcpDir!!, it, mcpGroup.takeIf { tier == Tier.OPERATOR }) }
         val env = (if (files.isEmpty()) emptyMap() else mapOf("CHAT_AGENT_ATTACHMENTS" to files.joinToString("\n") { it.absolutePath })) +
             (if (lease != null && mcpConfig != null) mcpEnvironment(lease, mcpConfig) else emptyMap())
-        val vision = brain.streamJson && attachments.any { it.modelBlock }
+        val steer = currentCoroutineContext()[Steer]?.takeIf { tier == Tier.OPERATOR }
+        val stream = steer != null || (brain.streamJson && attachments.any { it.modelBlock })
         val ephemeral = attachments.any { it.ephemeral }
         val placeholders = buildMap {
             mcpConfig?.let { put(MCP_PLACEHOLDER, shellWord(it.absolutePath)) }
-            if (tier == Tier.OPERATOR) put(SESSION_PLACEHOLDER, sessionFlags.orEmpty())
+            // streaming replaces the session's json output; the result event carries the same fields
+            if (tier == Tier.OPERATOR) put(SESSION_PLACEHOLDER, sessionFlags.orEmpty().let { if (stream) it.replace(JSON_OUTPUT_FLAG, "").trim() else it })
         }
         val command = placeholders.entries.fold(brain.command) { c, (k, v) -> c.replace(k, v) }.let { if (ephemeral) "$it $NO_PERSISTENCE_FLAG" else it }
         val outcome = runBrainProcess(
-            if (vision) "$command $STREAM_JSON_FLAGS" else command,
-            if (vision) streamJsonInput(prompt, attachments) else prompt,
-            timeoutMs, tier, cwd, env,
+            if (stream) "$command $STREAM_JSON_FLAGS" else command,
+            if (stream) streamJsonInput(prompt, attachments) else prompt,
+            timeoutMs, tier, cwd, env, steer,
         )
         val parsed = when {
-            vision && outcome is BrainOutcome.Output -> parseStreamResult(outcome.stdout)
+            stream && outcome is BrainOutcome.Output -> parseStreamResult(outcome.stdout, sessions = sessionFlags != null && tier == Tier.OPERATOR)
             sessionFlags != null && tier == Tier.OPERATOR && outcome is BrainOutcome.Output -> parseSessionOutput(outcome.stdout) ?: outcome
             else -> outcome
         }
@@ -165,7 +212,7 @@ suspend fun runBrain(
     }
 }
 
-private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: Long, tier: Tier, cwd: File?, extraEnv: Map<String, String>): BrainOutcome =
+private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: Long, tier: Tier, cwd: File?, extraEnv: Map<String, String>, steer: Steer? = null): BrainOutcome =
     withContext(Dispatchers.IO) {
         val process = try {
             ProcessBuilder("sh", "-c", GROUP_LAUNCHER, "chat-agent-brain", command).apply {
@@ -179,16 +226,18 @@ private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: 
         } catch (e: Exception) {
             return@withContext BrainOutcome.Failed("could not start: ${e.message}")
         }
-        val out = process.inputStream.readTextAsync()
+        val out = if (steer == null) process.inputStream.readTextAsync() else process.inputStream.readTextAsync { if (isResultEvent(it)) steer.close() }
         val err = process.errorStream.readTextAsync()
         Thread {
-            runCatching { process.outputStream.use { it.write(prompt.encodeToByteArray()) } }
+            if (steer != null) steer.open(process.outputStream, prompt)
+            else runCatching { process.outputStream.use { it.write(prompt.encodeToByteArray()) } }
         }.apply { isDaemon = true }.start()
         try {
             if (!runInterruptible { process.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }) {
                 return@withContext BrainOutcome.Failed("timeout after ${timeoutMs / 1000}s")
             }
         } finally {
+            steer?.close()
             val descendants = process.descendants().toList()
             killGroup(process.pid())
             if (process.isAlive) {

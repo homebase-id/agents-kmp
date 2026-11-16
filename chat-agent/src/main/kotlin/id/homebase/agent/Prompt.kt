@@ -13,6 +13,9 @@ const val RESTARTED_PROMPT_LINE =
 
 const val PROGRESS_PROMPT_LINE =
     "If this task will clearly take more than about a minute (research, many files, long drafting), first send ONE short, specific line with send_message saying what you are doing and a rough ETA (e.g. \"Reading the Tauri PRs, draft in ~5 min\"), then do the work. That is the only progress message for the whole task: no further status lines, step reports or revised ETAs; the next thing the owner sees is the result. For quick answers send nothing extra. Never send a generic \"on it\"."
+// chat jobs with operatorSteer: messages sent while the job runs arrive as new user turns mid-run
+const val STEER_PROMPT_LINE =
+    "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and acknowledge one briefly only if it changes the plan. Run long subagents in the background so new messages can reach you."
 // operator tier with chat tools: names over ids, replies that thread, and reply-to-approve
 const val REFERENCE_PROMPT_LINE =
     "Refer to posts and other items by their name (title or topic), never by an internal id alone. When you answer or follow up on one specific earlier message or card, pass its id as send_message's replyToId. Operators can decide an approval request by replying yes, no or always to its card."
@@ -23,6 +26,19 @@ private fun ChatMsg.shown() = if (expanded) text else display.truncateToCodePoin
 fun newNonce() = SecureRandom().let { r -> ByteArray(12).also(r::nextBytes).joinToString("") { "%02x".format(it) } }
 
 private val LINE_BREAK = Regex("\\R")
+
+// operator messages sent while a chat job runs (operatorSteer), written into the live run as one user turn
+fun steerPrompt(triggers: List<ChatMsg>, nonce: String = newNonce()): String = buildString {
+    val t = "untrusted_triggers_$nonce"
+    fun clean(text: String) = text.replace(nonce, "")
+    appendLine("<$t> (${if (triggers.size == 1) "a new message" else "new messages, oldest first"} from the operator, sent while you work)")
+    triggers.forEach {
+        val reply = replyNote(it.rawContent)?.let { n -> clean(n) + " " }.orEmpty()
+        appendLine("${TIME_FORMAT.format(java.time.Instant.ofEpochMilli(it.userDate))} [${it.author}] $reply${clean(it.shown()).replace(LINE_BREAK, "\n    | ")}")
+    }
+    appendLine("</$t>")
+    append("Follow it: add to the task, change course or stop as it asks, then carry on. Your final reply still answers the whole request.")
+}
 
 fun buildPrompt(
     triggers: List<ChatMsg>,

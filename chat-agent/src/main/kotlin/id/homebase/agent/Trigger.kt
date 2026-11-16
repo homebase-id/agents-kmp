@@ -88,6 +88,8 @@ class AgentConfig(
     val maxJobsPerDay: Int = DEFAULT_MAX_JOBS_PER_DAY,
     val operatorSettleMs: Long = DEFAULT_OPERATOR_SETTLE_MS,
     val operatorSession: Boolean = true,
+    // chat jobs stream (claude stream-json, stdin held open) so operator messages sent mid-run reach the running brain
+    val operatorSteer: Boolean = false,
     val sessionWarmMs: Long? = null,
     val sessionMaxTokens: Int = DEFAULT_SESSION_MAX_TOKENS,
     val sessionMaxTurns: Int = DEFAULT_SESSION_MAX_TURNS,
@@ -324,6 +326,7 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             it.trim().toLongOrNull()?.takeIf { ms -> ms >= 0 } ?: parseDurationMs(it) ?: throw IllegalArgumentException("invalid operatorSettleMs '$it': milliseconds (3000), a duration (3s), or 0 to disable")
         } ?: DEFAULT_OPERATOR_SETTLE_MS,
         operatorSession = !str("operatorSession").equals("off", ignoreCase = true),
+        operatorSteer = bool("operatorSteer") == true,
         sessionWarmMs = str("sessionWarm")?.let {
             parseDurationMs(it) ?: throw IllegalArgumentException("invalid sessionWarm '$it': use e.g. 4m, 55m, 1h")
         },

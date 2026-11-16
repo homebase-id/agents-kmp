@@ -31,7 +31,7 @@ class JobRunner(
     // a job that takes joins waits this long after its last trigger before it may start
     private val settleMs: Long = 0,
 ) {
-    private class Job(val id: Int, val conversation: Uuid, val operators: Set<String>, val work: suspend () -> BrainOutcome, val deliver: suspend (String) -> Unit, val schedule: String?, val join: ((List<ChatMsg>) -> Unit)?) {
+    private class Job(val id: Int, val conversation: Uuid, val operators: Set<String>, val work: suspend () -> BrainOutcome, val deliver: suspend (String) -> Unit, val schedule: String?, val join: ((List<ChatMsg>) -> Unit)?, val steer: Steer?) {
         var ready = false
         // ended by the shutdown, not by finishing: its journal line stays so the next start can recover it
         var dropped = false
@@ -68,6 +68,8 @@ class JobRunner(
         // the trigger message ids and how many restarts already dropped this request (a re-run was charged the first time)
         triggers: List<Uuid> = emptyList(),
         attempt: Int = 0,
+        // the run's open stdin (operatorSteer): while it runs, later triggers are sent into it instead of making a follow-up job
+        steer: Steer? = null,
         work: suspend () -> BrainOutcome,
     ): String {
         val accepted = synchronized(lock) {
@@ -75,7 +77,7 @@ class JobRunner(
                 null
             } else {
                 if (attempt == 0) operators.forEach(ledger::record)
-                val job = Job(nextId++, conversation, operators, work, deliver, schedule, join.takeIf { schedule == null })
+                val job = Job(nextId++, conversation, operators, work, deliver, schedule, join.takeIf { schedule == null }, steer.takeIf { schedule == null })
                 val ahead = queue.lastOrNull { it.scheduled == job.scheduled } ?: running[job.scheduled]
                 queue.addLast(job)
                 journal?.appendText("+\t${job.id}\t$conversation\t${if (schedule != null) "scheduled" else "chat"}\t$attempt\t${operators.joinToString(",")}\t${triggers.joinToString(",")}\n")
@@ -149,6 +151,15 @@ class JobRunner(
         // not yet released: release() starts the settle timer after the ack
         if (job.ready || job.settleTimer != null) settle(job)
         log("$conversation ${triggers.size} trigger(s) joined waiting job ${job.id}")
+        true
+    }
+
+    // triggers sent into the running chat job of this conversation (same operators): no new job, ack or charge; journaled so a re-run includes them
+    fun steer(conversation: Uuid, operators: Set<String>, triggers: List<ChatMsg>, text: String): Boolean = synchronized(lock) {
+        val job = running[false]?.takeIf { it.conversation == conversation && it.operators.containsAll(operators) } ?: return false
+        if (job.steer?.send(text) != true) return false
+        journal?.appendText("t\t${job.id}\t${triggers.joinToString(",") { it.id.toString() }}\n")
+        log("$conversation ${triggers.size} trigger(s) sent into running job ${job.id}")
         true
     }
 

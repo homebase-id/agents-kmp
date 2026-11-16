@@ -508,11 +508,16 @@ fun streamJsonInput(prompt: String, attachments: List<Attachment>): String {
     return message.toString() + "\n"
 }
 
-fun parseStreamResult(stdout: String): BrainOutcome {
+fun isResultEvent(line: String) = line.contains("\"result\"") &&
+    runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject["type"]?.jsonPrimitive?.contentOrNull == "result" }.getOrDefault(false)
+
+// sessions = read the session id, usage and notes from the result event, as from --output-format json
+fun parseStreamResult(stdout: String, sessions: Boolean = false): BrainOutcome {
     val result = stdout.lineSequence().mapNotNull { line ->
         runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull()
     }.lastOrNull { it["type"]?.jsonPrimitive?.contentOrNull == "result" }
         ?: return BrainOutcome.Failed("no result from brain")
+    if (sessions) parseSessionOutput(result.toString())?.let { return it }
     val text = result["result"]?.jsonPrimitive?.contentOrNull.orEmpty()
     return if (result["is_error"]?.jsonPrimitive?.booleanOrNull == true) BrainOutcome.Failed(text.ifEmpty { "brain error" }) else BrainOutcome.Output(text)
 }

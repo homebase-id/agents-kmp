@@ -63,6 +63,10 @@ private val pipeReaders = Executors.newCachedThreadPool { r -> Thread(r).apply {
 
 fun InputStream.readTextAsync(): CompletableFuture<String> = CompletableFuture.supplyAsync({ readBytes().decodeToString() }, pipeReaders)
 
+// the same, and each line is seen as it arrives
+fun InputStream.readTextAsync(onLine: (String) -> Unit): CompletableFuture<String> =
+    CompletableFuture.supplyAsync({ buildString { bufferedReader().forEachLine { appendLine(it); onLine(it) } } }, pipeReaders)
+
 fun CompletableFuture<String>.tail(): String =
     runCatching { get(2, TimeUnit.SECONDS) }.getOrDefault("").oneLineTail(STDERR_TAIL_CODEPOINTS)
 

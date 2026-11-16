@@ -173,7 +173,7 @@ class ScheduleStore(
     }
 
     fun describe(s: Schedule): String =
-        "${s.id} ${s.whenText}${if (s.enabled) ", next ${zoned(s.nextRun).format(NEXT_RUN_FORMAT)}" else " (disabled)"}, by ${s.creator}: ${s.prompt.oneLine(60)}"
+        "${s.id} ${s.whenText}${if (s.enabled) ", next ${zoned(s.nextRun).format(NEXT_RUN_FORMAT)}" else " (disabled)"}, last ${s.lastRun?.let { zoned(it).format(NEXT_RUN_FORMAT) } ?: "never"}, created ${zoned(s.created).format(NEXT_RUN_FORMAT)}, by ${s.creator}:${s.prompt.oneLine(60)}"
 }
 
 class ScheduleScope(val store: ScheduleStore, val conversation: Uuid, val creator: String)

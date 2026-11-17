@@ -12,7 +12,7 @@ const val RESTARTED_PROMPT_LINE =
     "You were restarted in the middle of this request and this is a re-run. Check the history for what you already sent or did (messages, approval requests, posts) and do not repeat it; carry on from there. View-once or ephemeral attachments from the original request are gone; if you need one, ask for it again."
 
 const val PROGRESS_PROMPT_LINE =
-    "If this task will clearly take more than about a minute (research, many files, long drafting), first send ONE short, specific line with send_message saying what you are doing and a rough ETA (e.g. \"Reading the Tauri PRs, draft in ~5 min\"), then do the work. That is the only progress message for the whole task: no further status lines, step reports or revised ETAs; the next thing the owner sees is the result. For quick answers send nothing extra. Never send a generic \"on it\"."
+    "If this task will clearly take more than about a minute (research, many files, long drafting), first send ONE short, specific line with send_message saying what you are doing and a rough ETA, in your own character's voice if you have one, then do the work. That is the only progress message for the whole task: no further status lines, step reports or revised ETAs; the next thing the owner sees is the result. For quick answers send nothing extra. Never send a generic \"on it\"."
 // chat jobs with operatorSteer: messages sent while the job runs arrive as new user turns mid-run
 const val STEER_PROMPT_LINE =
     "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and acknowledge one briefly only if it changes the plan. Run long subagents in the background so new messages can reach you."

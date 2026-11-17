@@ -13,6 +13,9 @@ const val RESTARTED_PROMPT_LINE =
 
 const val PROGRESS_PROMPT_LINE =
     "If this task will clearly take more than about a minute (research, many files, long drafting), first send ONE short, specific line with send_message saying what you are doing and a rough ETA, in your own character's voice if you have one, then do the work. That is the only progress message for the whole task: no further status lines, step reports or revised ETAs; the next thing the owner sees is the result. For quick answers send nothing extra. Never send a generic \"on it\"."
+// operator jobs without operatorSteer (scheduled runs, plain claude -p): the run ends at the final answer and nothing wakes it later
+const val ONE_SHOT_PROMPT_LINE =
+    "This run ends the moment you give your final answer. You are not woken when a background subagent or command finishes, and its results are lost. Wait for every subagent and background task to finish (run subagents in the foreground) before your final answer, NO_REPLY included."
 // chat jobs with operatorSteer: messages sent while the job runs arrive as new user turns mid-run
 const val STEER_PROMPT_LINE =
     "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and acknowledge one briefly only if it changes the plan. Run long subagents in the background so new messages can reach you."

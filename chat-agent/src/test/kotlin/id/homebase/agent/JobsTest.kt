@@ -565,6 +565,7 @@ class JobsTest {
         delay(200)
         assertEquals(1, r.started.size, "no follow-up job")
         assertTrue(STEER_PROMPT_LINE in r.started.single())
+        assertFalse(ONE_SHOT_PROMPT_LINE in r.started.single(), "a steered run stays open for background work")
         assertFalse(r.texts().any { it.startsWith("Got it.") }, r.texts().toString())
     }
 

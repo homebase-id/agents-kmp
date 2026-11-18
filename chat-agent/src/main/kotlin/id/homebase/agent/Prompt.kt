@@ -16,9 +16,6 @@ const val PROGRESS_PROMPT_LINE =
 // operator jobs without operatorSteer (scheduled runs, plain claude -p): the run ends at the final answer and nothing wakes it later
 const val ONE_SHOT_PROMPT_LINE =
     "This run ends the moment you give your final answer. You are not woken when a background subagent or command finishes, and its results are lost. Wait for every subagent and background task to finish (run subagents in the foreground) before your final answer, NO_REPLY included."
-// a foreground subagent can't be stopped by the run that waits on it: one finder searched for an hour and the whole run timed out
-fun oneShotBudgetLine(timeoutMs: Long) =
-    "The whole run is killed after ${timeoutMs / 60_000} minutes and everything in it is lost. Give every subagent a hard budget in its prompt (at most about 25 searches or fetches, then report what it has), and plan so all of it ends well inside that."
 // chat jobs with operatorSteer: messages sent while the job runs arrive as new user turns mid-run
 const val STEER_PROMPT_LINE =
     "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and acknowledge one briefly only if it changes the plan. Run long subagents in the background so new messages can reach you."

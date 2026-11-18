@@ -117,8 +117,8 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         }, log = ::log)
     }
     val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink) }
-    suspend fun runOperatorBrain(cmd: String, prompt: String, attachments: List<Attachment>, lease: ToolLease?, session: String?) =
-        runBrain(Brain(cmd), prompt, config.operatorTimeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
+    suspend fun runOperatorBrain(cmd: String, prompt: String, attachments: List<Attachment>, lease: ToolLease?, session: String?, timeoutMs: Long = config.operatorTimeoutMs) =
+        runBrain(Brain(cmd), prompt, timeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
     val operatorBrain = config.operatorBrain
     val transcribeCommand = config.transcribe
@@ -171,8 +171,9 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         sessions = sessionStore,
         peerNotes = PeerBudget(dir, "peer-in"),
         cards = WatcherBackend(session, config, config.allowlist, previews, visibleTo = { it }),
+        // owner's call: scheduled runs have no time limit (a stuck one holds the schedule lane until a restart)
         scheduleBrain = config.scheduleBrain?.let { cmd ->
-            { prompt, attachments, lease, session -> timings.time("brain") { runOperatorBrain(cmd, prompt, attachments, lease, session) } }
+            { prompt, attachments, lease, session -> timings.time("brain") { runOperatorBrain(cmd, prompt, attachments, lease, session, timeoutMs = Long.MAX_VALUE) } }
         },
         brain = { prompt, tier, attachments, lease, session ->
             timings.time("brain") {

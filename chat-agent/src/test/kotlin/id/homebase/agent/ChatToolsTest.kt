@@ -534,6 +534,7 @@ class ChatToolsTest {
         withTimeout(5_000) { while (h.prompts.isEmpty()) delay(20) }
         assertTrue(PROGRESS_PROMPT_LINE in h.prompts.single(), h.prompts.single())
         assertTrue(ONE_SHOT_PROMPT_LINE in h.prompts.single(), "a plain claude -p job is told nothing wakes it after its answer")
+        assertTrue("killed after" in h.prompts.single(), "a plain claude -p job is told its deadline")
 
         store.create(self, owner.toString(), "every 30m", "post the standup")
         clock += 31 * 60_000L

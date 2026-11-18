@@ -542,7 +542,7 @@ class WatchProcessor(
             REFERENCE_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && leaseFor != null },
             PROGRESS_PROMPT_LINE.takeIf { progress },
             STEER_PROMPT_LINE.takeIf { steering },
-            ONE_SHOT_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && !steering },
+            "$ONE_SHOT_PROMPT_LINE ${oneShotBudgetLine(config.operatorTimeoutMs)}".takeIf { tier == Tier.OPERATOR && !steering },
             RESTARTED_PROMPT_LINE.takeIf { restarted },
         ).joinToString("\n").ifEmpty { null }
         val ctx = listOfNotNull(context(conversation), noticeLine).joinToString("\n").ifEmpty { null }

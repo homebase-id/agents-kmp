@@ -117,10 +117,12 @@ private const val GROUP_LAUNCHER =
         "elif command -v perl >/dev/null 2>&1; then exec perl -e 'use POSIX; setpgid(0,0); exec @ARGV' sh -c \"\$1\"; " +
         "else exec sh -c \"\$1\"; fi"
 
+// TERM first: a brain run as another user via sudo can't be signalled by us, but sudo relays TERM to it (a KILL to sudo
+// left the brain running on after a timeout)
 private fun killGroup(pid: Long) {
     runCatching {
-        ProcessBuilder("sh", "-c", "kill -KILL -- -$pid").redirectErrorStream(true).start().apply { outputStream.close() }
-            .also { it.inputStream.readBytes(); it.waitFor(2, TimeUnit.SECONDS) }
+        ProcessBuilder("sh", "-c", "kill -TERM -- -$pid 2>/dev/null && { sleep 2; kill -KILL -- -$pid; }").redirectErrorStream(true).start().apply { outputStream.close() }
+            .also { it.inputStream.readBytes(); it.waitFor(4, TimeUnit.SECONDS) }
     }
 }
 

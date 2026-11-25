@@ -52,6 +52,18 @@ class ThreadToolsTest {
     }
 
     @Test
+    fun threadIncludesRepliesAndRepliesToReplies() = runBlocking<Unit> {
+        val root = msg("paper", 1)
+        val a = msg("first reply", 2, root.id)
+        val b = msg("reply to the reply", 3, a.id)
+        val other = msg("unrelated", 4)
+        val reply = toolGetThread(Backend(listOf(root, a, b, other)), args(root.id.toString()))
+        assertTrue(listOf(root, a, b).all { reply.text.contains("${it.id} ") }, reply.text)
+        assertFalse(reply.text.contains(other.id.toString()), reply.text)
+        assertTrue(reply.text.contains("(reply to ${a.id.toString().take(ID_PREFIX)})"), reply.text)
+    }
+
+    @Test
     fun threadSaysWhereAMissingParentWas() = runBlocking<Unit> {
         val gone = Uuid.random()
         val leaf = msg("re", 1, gone)

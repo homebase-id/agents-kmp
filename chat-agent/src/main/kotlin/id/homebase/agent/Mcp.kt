@@ -227,12 +227,21 @@ suspend fun toolGetThread(backend: AgentBackend, args: JsonObject?): ToolReply =
         msg = next
         chain += msg
     }
-    val lines = chain.reversed().map { m ->
+    // ponytail: replies are found by scanning the last LOOKUP_WINDOW messages; older replies need a server-side reply index
+    val byParent = backend.visible(backend.messages(conversationId, LOOKUP_WINDOW), conversationId).groupBy { replyParentId(it.rawContent) }
+    val seen = chain.map { it.id }.toMutableSet()
+    val replies = mutableListOf<ChatMsg>()
+    val queue = ArrayDeque(listOf(chain.first().id))
+    while (queue.isNotEmpty() && replies.size < THREAD_MAX) {
+        for (r in byParent[queue.removeFirst()].orEmpty()) if (seen.add(r.id) && replies.size < THREAD_MAX) { replies += r; queue += r.id }
+    }
+    val lines = (chain.reversed() + replies.sortedBy { it.userDate }).map { m ->
         val full = backend.fullText(m)
         val date = Instant.ofEpochMilli(full.userDate).truncatedTo(ChronoUnit.MINUTES).toString().take(16)
         val body = if (full.expanded) full.text else full.display.removeSuffix(" $LONG_MARKER")
         val files = if (m.payloads.mediaPayloads().isNotEmpty()) "\n(has files: get_attachments ${m.id})" else ""
-        "${m.id} $date ${m.author}:\n$body$files"
+        val to = replyParentId(m.rawContent)?.let { " (reply to ${it.toString().take(ID_PREFIX)})" }.orEmpty()
+        "${m.id} $date ${m.author}$to:\n$body$files"
     }
     ToolReply(backend.frame((listOfNotNull(end) + lines).joinToString("\n\n")))
 }
@@ -364,7 +373,7 @@ private val BASE_TOOLS: List<ToolDef> = listOf(
         listOf("conversationId", "messageId"),
     ) { b, a -> toolGetMessage(b, a) },
     ToolDef(
-        "get_thread", "Follow a reply chain to its start: the message, what it replies to, what that replies to, and so on (up to $THREAD_MAX), oldest first, each in full with its full id. Use whenever a message replies to something and you need the earlier context.",
+        "get_thread", "The whole reply thread around a message, in full with full ids: the chain it replies to back to the start (up to $THREAD_MAX), then the message, then every reply to it and replies to those (from the last $LOOKUP_WINDOW messages, up to $THREAD_MAX), oldest first, each marked with what it replies to. Use whenever a message replies to something, or to see how a discussion branched.",
         buildJsonObject { put("conversationId", CONVERSATION_PROP); put("messageId", prop("string", "Message id: full id reaches any message, an 8-char prefix only the last $LOOKUP_WINDOW")) },
         listOf("conversationId", "messageId"),
     ) { b, a -> toolGetThread(b, a) },

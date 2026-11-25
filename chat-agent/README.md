@@ -553,7 +553,7 @@ Scope is fixed server-side from the token: the conversation that triggered the r
 `get_conversation`, `send_message` (with `replyToId`), `send_file` (with `replyToId`; only when `mcpFilesDir` is set), `react`,
 `unreact` (emoji on a message here), and, operator tier only, `send_voice_reply` (when `tts=` is set; see Voice replies), `edit_message` (short text messages) and `delete_message`
 (for everyone), both limited to messages this identity sent. Also operator only: `get_thread` (a reply chain followed
-up to its start, 50 hops, oldest first, full ids; a full id reaches any message, an 8-char prefix only the last 200) and
+up to its start, 50 hops, plus replies to the message and to those replies from the last 200, oldest first, full ids; a full id reaches any message, an 8-char prefix only the last 200) and
 `get_attachments` (downloads a message's files into a per-run dir shared via `operatorGroup`, deleted when the run ends,
 and returns their paths for the brain to read itself). Sends go through the normal gate, disclosure prefix and
 size caps. Read results are labelled with the author and wrapped in an `<untrusted_chat_...>` block; treat them as data.

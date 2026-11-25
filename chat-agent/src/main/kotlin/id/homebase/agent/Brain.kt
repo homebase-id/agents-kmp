@@ -98,14 +98,19 @@ internal fun shellWord(path: String) = if (SHELL_SAFE.matches(path)) path else "
 private fun writeMcpConfig(dir: File, lease: ToolLease, group: String?): File {
     val file = File(dir, "mcp.json")
     file.writeText(lease.configJson())
+    shareWithGroup(dir, listOf(file), group, "the MCP token file")
+    return file
+}
+
+// operatorGroup lets an operator brain running as another OS user read these; unset or unusable = private to the watcher user
+private fun shareWithGroup(dir: File, files: List<File>, group: String?, what: String) {
     val shared = group != null && runCatching {
         val principal = dir.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByGroupName(group)
-        for (path in listOf(dir.toPath(), file.toPath())) Files.getFileAttributeView(path, PosixFileAttributeView::class.java).setGroup(principal)
-    }.onFailure { System.err.println("WARNING: operatorGroup '$group' unusable (${it.message}); the MCP token file stays private to the watcher user") }.isSuccess
+        for (path in listOf(dir) + files) Files.getFileAttributeView(path.toPath(), PosixFileAttributeView::class.java).setGroup(principal)
+    }.onFailure { System.err.println("WARNING: operatorGroup '$group' unusable (${it.message}); $what stays private to the watcher user") }.isSuccess
     val (dirPerms, filePerms) = if (shared) PosixFilePermissions.fromString("rwxr-x---") to PosixFilePermissions.fromString("rw-r-----") else DIR_PERMS to FILE_PERMS
     Files.setPosixFilePermissions(dir.toPath(), dirPerms)
-    Files.setPosixFilePermissions(file.toPath(), filePerms)
-    return file
+    files.forEach { Files.setPosixFilePermissions(it.toPath(), filePerms) }
 }
 
 // the claude auth vars ride along: a headless box logs in with a token, not ~/.claude, and the locked brain has no tools to leak them
@@ -212,6 +217,7 @@ suspend fun runBrain(
     val mcpDir = lease?.let { tempDir("mcp") }
     try {
         val files = attachDir?.let { writeAttachments(it, attachments) }.orEmpty()
+        if (attachDir != null && attachDir !== scratch) shareWithGroup(attachDir, files, mcpGroup.takeIf { tier == Tier.OPERATOR }, "attachments")
         val mcpConfig = lease?.let { writeMcpConfig(mcpDir!!, it, mcpGroup.takeIf { tier == Tier.OPERATOR }) }
         val env = (if (files.isEmpty()) emptyMap() else mapOf("CHAT_AGENT_ATTACHMENTS" to files.joinToString("\n") { it.absolutePath })) +
             (if (lease != null && mcpConfig != null) mcpEnvironment(lease, mcpConfig) else emptyMap())

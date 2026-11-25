@@ -337,11 +337,11 @@ class PortableTest {
         fun payload(key: String) = PayloadDescriptor(key = key, contentType = "application/pdf", bytesWritten = 100, descriptorContent = "doc.pdf")
         val conv = ChatProtocol.ConversationWithYourselfId
         fun msg(key: String) = ChatMsg(Uuid.random(), conv, owner, "", 1L, payloads = listOf(payload(key)), fileId = Uuid.random())
-        val data = mapOf("pfl0000001" to tinyPdf(2), "pfl0000002" to tinyPdf(25), "pfl0000003" to "not a pdf".encodeToByteArray())
+        val data = mapOf("pfl0000001" to tinyPdf(2), "pfl0000002" to tinyPdf(101), "pfl0000003" to "not a pdf".encodeToByteArray())
         val loader = AttachmentLoader(PayloadFetcher { _, key, _ -> data[key] })
         val loaded = loader.load(listOf(msg("pfl0000001") to false, msg("pfl0000002") to false, msg("pfl0000003") to false))
         assertEquals(listOf(true, false, false), loaded.map { it.viewablePdf })
-        assertTrue(loaded[1].note!!.contains("25 pages"))
+        assertTrue(loaded[1].note!!.contains("101 pages") && loaded[1].bytes != null)
         assertEquals("not a valid PDF", loaded[2].note)
         assertNull(loaded[0].note)
     }

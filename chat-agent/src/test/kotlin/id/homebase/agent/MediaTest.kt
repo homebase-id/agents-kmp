@@ -282,6 +282,15 @@ class MediaTest {
     }
 
     @Test
+    fun operatorAttachmentsGroupReadable() = runBlocking<Unit> {
+        val group = ProcessBuilder("id", "-gn").start().inputStream.readBytes().decodeToString().trim()
+        val a = Attachment(Uuid.random(), false, "1-a.pdf", "application/pdf", 1, "x".encodeToByteArray())
+        val out = (runBrain(Brain("f=\"\$CHAT_AGENT_ATTACHMENTS\"; ls -ld \"\$(dirname \"\$f\")\" \"\$f\""), "", tier = Tier.OPERATOR, attachments = listOf(a), mcpGroup = group) as BrainOutcome.Output).stdout
+        val perms = out.lines().filter { it.isNotBlank() }.map { it.substringBefore(' ').take(10) }
+        assertEquals(listOf("drwxr-x---", "-rw-r-----"), perms, out)
+    }
+
+    @Test
     fun streamJsonCarriesImagesAndParsesResult() {
         val id = Uuid.random()
         val img = Attachment(id, false, "1-a.png", "image/png", 3, byteArrayOf(1, 2, 3))

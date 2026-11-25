@@ -111,7 +111,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | operatorBrain | any shell command for operator-tier messages (full env); unset = no privileged tier, everyone is locked | none |
 | operatorRooms | comma list of conversation uuids where EVERY current member gets the operator tier (optional extra; membership re-read on each discovery; history is unfiltered there). Also list the room in `allowConversations` | none |
 | operatorContext | `all` or `operators`. `all`: the operator prompt gets the full room history and reply-parent; non-operator text and the bot's own replies sit inside a fenced untrusted block tagged by author. `operators`: only operator-authored text reaches the operator brain (strict). Unknown value warns and uses `operators` | all |
-| operatorGroup | unix group that may read the per-run MCP token file (operator brain running as another OS user); unset = private | none |
+| operatorGroup | unix group that may read the per-run MCP token file and attachments (operator brain running as another OS user); unset = private | none |
 | operatorCwd | working dir of operatorBrain | inherited |
 | operatorTimeout | kill an operator job (whole process group) after this long: `90s`, `30m`, `2h`; anything else is a startup error | 30m |
 | operatorSession | `auto` or `off`. Sessions are used only when `operatorBrain` contains `{session}`; `off` makes the placeholder expand to nothing | auto |

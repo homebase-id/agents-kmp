@@ -50,8 +50,10 @@ import kotlinx.serialization.json.put
 const val MAX_ATTACHMENTS = 4
 const val IMAGE_MAX_BYTES = 3_500_000L
 const val FILE_MAX_BYTES = 2_000_000L
-const val PDF_MAX_BYTES = 3_500_000L
-const val PDF_MAX_PAGES = 20
+// ponytail: download cap is a memory ceiling only; anything over the inline caps stays on disk for the brain to read itself
+const val PDF_MAX_BYTES = 32_000_000L
+const val PDF_INLINE_BYTES = 3_500_000L
+const val PDF_INLINE_PAGES = 100 // API cap under a 1M context; more fails the whole request
 const val VOICE_MAX_BYTES = 10_000_000L
 const val KEYFRAME_VIDEO_MAX_BYTES = 10_000_000L
 const val INLINE_TEXT_CODEPOINTS = 8000
@@ -474,7 +476,8 @@ class AttachmentLoader(
         val note = when {
             p.isImage() && type !in VIEWABLE_IMAGES -> "image format not viewable"
             type == PDF_TYPE && !looksLikePdf(bytes) -> "not a valid PDF"
-            pages > PDF_MAX_PAGES -> "not shown to the model: $pages pages, limit $PDF_MAX_PAGES"
+            type == PDF_TYPE && (pages > PDF_INLINE_PAGES || bytes.size > PDF_INLINE_BYTES) ->
+                "$pages pages, too big to attach inline: the file is on disk (CHAT_AGENT_ATTACHMENTS), read it yourself"
             else -> null
         }
         return Attachment(msgId, parent, fileName, type, bytes.size.toLong(), bytes = bytes, text = text, note = note)

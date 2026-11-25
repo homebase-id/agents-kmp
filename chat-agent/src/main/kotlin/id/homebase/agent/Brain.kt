@@ -103,7 +103,7 @@ private fun writeMcpConfig(dir: File, lease: ToolLease, group: String?): File {
 }
 
 // operatorGroup lets an operator brain running as another OS user read these; unset or unusable = private to the watcher user
-private fun shareWithGroup(dir: File, files: List<File>, group: String?, what: String) {
+internal fun shareWithGroup(dir: File, files: List<File>, group: String?, what: String) {
     val shared = group != null && runCatching {
         val principal = dir.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByGroupName(group)
         for (path in listOf(dir) + files) Files.getFileAttributeView(path.toPath(), PosixFileAttributeView::class.java).setGroup(principal)

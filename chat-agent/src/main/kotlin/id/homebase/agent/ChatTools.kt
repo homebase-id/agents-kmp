@@ -50,7 +50,7 @@ private val LEASE_KEY = AttributeKey<ToolRun>("chat-agent-run")
 
 private val READ_TOOLS = setOf("read_messages", "get_message", "search_messages", "get_conversation")
 private val LOCKED_TOOLS = READ_TOOLS + setOf("send_message", "send_file", "react", "unreact", "vote_poll", "vote_groodle") + TYPED_SEND_TOOLS
-private val OPERATOR_TOOLS = LOCKED_TOOLS + setOf("edit_message", "delete_message") + AGENT_UI_TOOLS + MEDIA_SEND_TOOLS + SCHEDULE_TOOL_NAMES + APPROVAL_TOOL_NAMES + NOTIFY_TOOL
+private val OPERATOR_TOOLS = LOCKED_TOOLS + setOf("edit_message", "delete_message", "get_thread", "get_attachments") + AGENT_UI_TOOLS + MEDIA_SEND_TOOLS + SCHEDULE_TOOL_NAMES + APPROVAL_TOOL_NAMES + NOTIFY_TOOL
 
 // tell_peer exists only for the operator tier, and only when peers= lists someone
 fun chatToolNames(tier: Tier, voice: Boolean = false, peers: Boolean = false): Set<String> =
@@ -141,7 +141,7 @@ class ChatToolServer(private val log: (String) -> Unit = {}, private val now: ()
     fun open(scope: RunScope, backend: AgentBackend, tools: Set<String>, cap: Int?, timeoutMs: Long): ToolLease {
         val run = ToolRun(scope, backend, tools, cap, newToken(), now() + timeoutMs + LEASE_GRACE_MS)
         runs += run
-        return ToolLease(url, run) { it.revoked = true; runs.remove(it) }
+        return ToolLease(url, run) { it.revoked = true; runs.remove(it); it.backend.close() }
     }
 
     val liveRuns get() = runs.size
@@ -205,6 +205,30 @@ class WatcherBackend(
     private val fetcher by lazy { sessionFetcher(session) }
 
     override suspend fun fullText(message: ChatMsg) = expandLongText(message, fetcher)
+
+    override suspend fun messageById(conversationId: Uuid, id: Uuid) =
+        fetchMessages(session, listOf(conversationId), 1, uniqueIds = listOf(id)).firstOrNull { it.id == id && it.conversationId == conversationId }
+
+    @Volatile private var downloads: File? = null
+
+    // parent=true: a view-once is never opened this way
+    override suspend fun downloadFiles(message: ChatMsg): List<Pair<Attachment, File?>> {
+        val loaded = AttachmentLoader(fetcher).load(listOf(message to true))
+        val dir = synchronized(this) { downloads ?: tempDir("fetched").also { downloads = it } }
+        return try {
+            val out = loaded.map { a ->
+                a to a.bytes?.let { bytes -> File(dir, "${message.id.toString().take(ID_PREFIX)}-${a.fileName}").canonicalFile.also { require(it.parentFile == dir.canonicalFile); it.writeBytes(bytes) } }
+            }
+            shareWithGroup(dir, dir.listFiles().orEmpty().toList(), config.operatorGroup, "fetched files")
+            out
+        } finally {
+            loaded.forEach { it.wipe() }
+        }
+    }
+
+    override fun close() {
+        downloads?.deleteRecursively()
+    }
 
     override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?) =
         sendToConversation(session, allowlist, conversationId, text, replyTo, previews = previews)

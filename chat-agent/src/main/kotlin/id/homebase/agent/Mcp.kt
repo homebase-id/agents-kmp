@@ -12,6 +12,7 @@ import id.homebase.chat.poll.PollDescriptor
 import id.homebase.chat.services.ChatProtocol
 import id.homebase.chat.services.content.MessageContent
 import id.homebase.chat.services.ReplyPreview
+import id.homebase.chat.widget.mediaPayloads
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
 import io.modelcontextprotocol.kotlin.sdk.server.StdioServerTransport
@@ -52,6 +53,10 @@ private const val ALLOWLIST_TTL_NANOS = 60_000_000_000L
 interface AgentBackend {
     val allowlist: Allowlist
     suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long? = null): List<ChatMsg>
+    suspend fun messageById(conversationId: Uuid, id: Uuid): ChatMsg? = messages(conversationId, LOOKUP_WINDOW).firstOrNull { it.id == id }
+    // downloads land in a per-run dir the brain can read; deleted when the run's tool lease closes
+    suspend fun downloadFiles(message: ChatMsg): List<Pair<Attachment, File?>> = error("downloading files is not supported")
+    fun close() {}
     suspend fun send(conversationId: Uuid, text: String, replyTo: ReplyPreview? = null): Uuid
     val filesDir: File? get() = null
     val schedules: ScheduleScope? get() = null
@@ -198,6 +203,49 @@ suspend fun toolGetMessage(backend: AgentBackend, args: JsonObject?): ToolReply 
     ToolReply(backend.frame("${msg.id.toString().take(ID_PREFIX)} $date ${msg.author}:${replyNote(msg.rawContent)?.let { " $it" }.orEmpty()}\n$body"))
 }
 
+const val THREAD_MAX = 50
+
+// a full id reaches any message (old ones too); an 8-char prefix only the last LOOKUP_WINDOW
+private suspend fun resolveMessage(backend: AgentBackend, conversationId: Uuid, ref: String): ChatMsg {
+    val full = runCatching { Uuid.parse(ref.trim().lowercase()) }.getOrNull()
+    val msg = if (full != null) backend.messageById(conversationId, full) ?: error("message $ref not found") else findMessage(backend.messages(conversationId, LOOKUP_WINDOW), ref)
+    require(backend.visible(listOf(msg), conversationId).isNotEmpty()) { "message $ref not found" }
+    return msg
+}
+
+suspend fun toolGetThread(backend: AgentBackend, args: JsonObject?): ToolReply = guarded {
+    val conversationId = conversationArg(args, backend.allowlist) ?: return@guarded BAD_CONVERSATION
+    backend.allowlist.requireConversation(conversationId)
+    var msg = resolveMessage(backend, conversationId, stringArg(args, "messageId") ?: return@guarded ToolReply("messageId is empty", true))
+    val chain = mutableListOf(msg)
+    var end: String? = null
+    while (true) {
+        val parent = replyParentId(msg.rawContent) ?: break
+        if (chain.size >= THREAD_MAX) { end = "(chain continues: get_thread $parent)"; break }
+        val next = runCatching { resolveMessage(backend, conversationId, parent.toString()) }.getOrNull()
+        if (next == null) { end = "(replies to $parent, which is deleted or not visible)"; break }
+        msg = next
+        chain += msg
+    }
+    val lines = chain.reversed().map { m ->
+        val full = backend.fullText(m)
+        val date = Instant.ofEpochMilli(full.userDate).truncatedTo(ChronoUnit.MINUTES).toString().take(16)
+        val body = if (full.expanded) full.text else full.display.removeSuffix(" $LONG_MARKER")
+        val files = if (m.payloads.mediaPayloads().isNotEmpty()) "\n(has files: get_attachments ${m.id})" else ""
+        "${m.id} $date ${m.author}:\n$body$files"
+    }
+    ToolReply(backend.frame((listOfNotNull(end) + lines).joinToString("\n\n")))
+}
+
+suspend fun toolGetAttachments(backend: AgentBackend, args: JsonObject?): ToolReply = guarded {
+    val conversationId = conversationArg(args, backend.allowlist) ?: return@guarded BAD_CONVERSATION
+    backend.allowlist.requireConversation(conversationId)
+    val msg = resolveMessage(backend, conversationId, stringArg(args, "messageId") ?: return@guarded ToolReply("messageId is empty", true))
+    val got = backend.downloadFiles(msg)
+    if (got.isEmpty()) return@guarded ToolReply("message ${msg.id.toString().take(ID_PREFIX)} has no downloadable files")
+    ToolReply(got.joinToString("\n") { (a, f) -> "${f?.absolutePath ?: a.fileName} (${a.contentType}, ${formatSize(a.size)})${a.note?.let { " [$it]" }.orEmpty()}" })
+}
+
 suspend fun toolSearchMessages(backend: AgentBackend, args: JsonObject?): ToolReply = guarded {
     val query = stringArg(args, "query") ?: return@guarded ToolReply("query is empty", true)
     val limit = (intArg(args, "limit") ?: MCP_DEFAULT_SEARCH).coerceIn(1, MCP_MAX_SEARCH)
@@ -315,6 +363,16 @@ private val BASE_TOOLS: List<ToolDef> = listOf(
         buildJsonObject { put("conversationId", CONVERSATION_PROP); put("messageId", MESSAGE_PROP) },
         listOf("conversationId", "messageId"),
     ) { b, a -> toolGetMessage(b, a) },
+    ToolDef(
+        "get_thread", "Follow a reply chain to its start: the message, what it replies to, what that replies to, and so on (up to $THREAD_MAX), oldest first, each in full with its full id. Use whenever a message replies to something and you need the earlier context.",
+        buildJsonObject { put("conversationId", CONVERSATION_PROP); put("messageId", prop("string", "Message id: full id reaches any message, an 8-char prefix only the last $LOOKUP_WINDOW")) },
+        listOf("conversationId", "messageId"),
+    ) { b, a -> toolGetThread(b, a) },
+    ToolDef(
+        "get_attachments", "Download a message's files (PDFs, images, documents) to local disk and get their paths, then read them with your own tools however suits (e.g. a PDF in page ranges). Works on any message, old or replied-to; use when a file you need was not attached to this job.",
+        buildJsonObject { put("conversationId", CONVERSATION_PROP); put("messageId", prop("string", "Message id: full id reaches any message, an 8-char prefix only the last $LOOKUP_WINDOW")) },
+        listOf("conversationId", "messageId"), stdio = false,
+    ) { b, a -> toolGetAttachments(b, a) },
     ToolDef(
         "search_messages", "Case-insensitive text search over each conversation's last 200 messages.",
         buildJsonObject {

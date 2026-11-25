@@ -100,7 +100,7 @@ fun ChatMsg.toReplyPreview() = ReplyPreview(
 suspend fun fetchMessages(session: Session, conversationId: Uuid, limit: Int, beforeMs: Long? = null): List<ChatMsg> =
     fetchMessages(session, listOf(conversationId), limit, beforeMs)
 
-suspend fun fetchMessages(session: Session, conversationIds: List<Uuid>?, limit: Int, beforeMs: Long? = null): List<ChatMsg> {
+suspend fun fetchMessages(session: Session, conversationIds: List<Uuid>?, limit: Int, beforeMs: Long? = null, uniqueIds: List<Uuid>? = null): List<ChatMsg> {
     if (conversationIds?.isEmpty() == true) return emptyList()
     // The owner's own files carry neither originalAuthor nor senderOdinId.
     val owner = session.credentials.getActiveDomain()
@@ -113,6 +113,7 @@ suspend fun fetchMessages(session: Session, conversationIds: List<Uuid>?, limit:
                         fileType = listOf(ChatProtocol.MessageFileType),
                         groupId = conversationIds,
                         fileState = listOf(FileState.Active),
+                        clientUniqueIdAtLeastOne = uniqueIds,
                     ),
                     resultOptionsRequest = QueryBatchResultOptionsRequest(
                         cursorState = beforeMs?.let { QueryBatchCursor.fromStartPoint(UnixTimeUtc(it)).toJson() },

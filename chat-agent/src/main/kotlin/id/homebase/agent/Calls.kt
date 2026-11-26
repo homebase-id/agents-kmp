@@ -1,5 +1,7 @@
 package id.homebase.agent
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Severity
 import dev.onvoid.webrtc.media.audio.AudioTrackSink
 import dev.onvoid.webrtc.media.audio.CustomAudioSource
 import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule
@@ -221,7 +223,7 @@ fun headlessEngineFactory(player: PcmPlayer, remote: RemoteAudio, open: MutableS
 // connected from the box (rootless podman behind the home router); TURN relays the audio.
 internal fun serverIce(session: Session, stunUrls: StateFlow<List<String>>, log: (String) -> Unit): suspend (String) -> CallIceServers {
     val source = CallIceServerSource({ peer -> IceServersProvider(session.http, session.credentials).iceServers(peer) }, stunUrls)
-    return { peer -> source.forCall(peer).also { log("call ice servers for $peer: $it") } }
+    return { peer -> source.forCall(peer).also { log("call ice servers for $peer: $it ${it.servers}") } }
 }
 
 // Headless: there is no speaker for the caller's ringback tone.
@@ -516,4 +518,11 @@ suspend fun callOwner(profile: String, to: String, say: String, verbose: Boolean
             coroutineContext.job.cancelChildren()
         }
     }
+}
+
+private val CALL_TAGS = setOf("CallController", "CallSignaling", "CallStateMachine", "CallService", "CallIceServers", "WebRtcJava", "PeerLink")
+
+class CallInfoWriter(private val inner: LogWriter) : LogWriter() {
+    override fun isLoggable(tag: String, severity: Severity) = severity >= Severity.Warn || (severity == Severity.Info && tag in CALL_TAGS)
+    override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) = inner.log(severity, message, tag, throwable)
 }

@@ -40,7 +40,9 @@ fun main(args: Array<String>) {
     }
     val command = positional.firstOrNull()
     val sendText = positional.drop(1).joinToString(" ")
-    Logger.setMinSeverity(if (verbose) Severity.Verbose else Severity.Warn)
+    Logger.setMinSeverity(if (verbose) Severity.Verbose else Severity.Info)
+    // warnings only, except the call stack's info lines: without them a call stuck connecting shows no step at all
+    if (!verbose) Logger.setLogWriters(Logger.config.logWriterList.map { CallInfoWriter(it) })
     val profile = options["--profile"]
     if (command !in setOf("login", "read", "conversations", "send", "watch", "call", "mcp", "brain-test", "tools-check", "send-ui", "edit-ui") || profile == null) {
         System.err.println(USAGE)

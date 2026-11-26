@@ -16,6 +16,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 const val DEFAULT_CALL_FILLER = "Hang on."
@@ -41,6 +43,66 @@ private val GOODBYE = Regex("\\bgoodbye\\b", RegexOption.IGNORE_CASE)
 private val PUNCTUATION = Regex("[^\\p{L}\\p{N} ]")
 private val VOICE_COMMANDS = setOf("status", "cancel", "new")
 
+private const val SENTENCE_MIN_CHARS = 12
+private val ABBREVIATIONS = setOf("mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "e.g", "i.e", "approx", "no", "fig", "inc", "ltd", "co")
+
+// Cuts streamed text into sentences as soon as each is complete: after . ! ? (and closing quotes or brackets) followed by whitespace, or
+// at a newline. Not after a known abbreviation or a single-letter initial, and never inside 3.5 (the dot must be followed by a space).
+// A piece under SENTENCE_MIN_CHARS is kept and merged with the next one; finish() gives the rest, however short.
+class SentenceSplitter(private val minChars: Int = SENTENCE_MIN_CHARS) {
+    private val buffer = StringBuilder()
+    // where the next search for a sentence end starts (everything before it was checked)
+    private var scanned = 0
+
+    fun feed(text: String): List<String> {
+        buffer.append(text)
+        val out = ArrayList<String>()
+        var i = scanned
+        while (i < buffer.length) {
+            val c = buffer[i]
+            val cut = when {
+                c == '\n' -> i
+                c == '.' || c == '!' || c == '?' -> {
+                    var j = i + 1
+                    while (j < buffer.length && buffer[j] in ".!?\"')]”’") j++
+                    when {
+                        j >= buffer.length -> break // can't tell yet: "3." may become "3.5"
+                        !buffer[j].isWhitespace() -> { i = j; continue }
+                        c == '.' && abbreviation(i) -> -1
+                        else -> j - 1
+                    }
+                }
+                else -> -1
+            }
+            if (cut >= 0) {
+                val piece = buffer.substring(0, cut + 1).replace(WHITESPACE, " ").trim()
+                if (piece.length >= minChars) {
+                    out += piece
+                    buffer.delete(0, cut + 1)
+                    i = 0
+                    continue
+                }
+                if (piece.isEmpty()) { buffer.delete(0, cut + 1); i = 0; continue }
+                if (buffer[cut] == '\n') buffer.setCharAt(cut, ' ')
+            }
+            i++
+        }
+        scanned = i
+        return out
+    }
+
+    fun finish(): String? = buffer.toString().replace(WHITESPACE, " ").trim().also { buffer.clear(); scanned = 0 }.takeIf { it.isNotEmpty() }
+
+    private fun abbreviation(dot: Int): Boolean {
+        var start = dot
+        while (start > 0 && !buffer[start - 1].isWhitespace()) start--
+        val word = buffer.substring(start, dot).trimStart('(', '"', '\'').lowercase()
+        return word in ABBREVIATIONS || (word.length == 1 && word[0].isLetter())
+    }
+}
+
+private fun elapsedMs(since: Long) = (System.nanoTime() - since) / 1_000_000
+
 fun cleanTranscript(raw: String): String? =
     raw.replace(NOISE_TAG, " ").replace(WHITESPACE, " ").trim().takeIf { it.isNotEmpty() }
 
@@ -56,12 +118,13 @@ class CallTurnLoop(
     private val frames: Flow<ShortArray>,
     private val audio: CallAudioOut,
     private val transcribe: suspend (ByteArray, String) -> String?,
-    // (the call context with history, the caller's new utterance): a live brain sends the context to a fresh process, then only utterances
-    private val brain: suspend (String, String) -> BrainOutcome,
+    // (the call context with history, the caller's new utterance, the reply's text as it is written): a live brain sends the context to a
+    // fresh process, then only utterances
+    private val brain: suspend (String, String, suspend (String) -> Unit) -> BrainOutcome,
     private val speak: suspend (String) -> ByteArray?,
     private val command: suspend (OperatorCommand) -> String?,
     private val postNotes: suspend (String) -> Unit,
-    private val summarize: suspend (String) -> BrainOutcome = { brain(it, it) },
+    private val summarize: suspend (String) -> BrainOutcome = { brain(it, it) {} },
     private val hangup: () -> Unit,
     private val fillerText: String = DEFAULT_CALL_FILLER,
     private val maxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
@@ -145,6 +208,7 @@ class CallTurnLoop(
     }
 
     private suspend fun heard(utterance: Utterance, ended: CompletableDeferred<CallEnd>) {
+        val endpoint = System.nanoTime()
         val raw = try {
             transcribe(wavBytes(utterance.pcm16k), "utterance.wav")
         } catch (e: CancellationException) {
@@ -155,7 +219,7 @@ class CallTurnLoop(
         }
         if (raw == null) return failed("transcribe", ended)
         val text = cleanTranscript(raw) ?: return
-        log("call heard ${text.length} chars in ${utterance.durationMs} ms")
+        log("call heard ${text.length} chars in ${utterance.durationMs} ms, transcribed in ${elapsedMs(endpoint)} ms")
         turns += Turn(true, text)
         coroutineScope {
             val job = launch { respond(text, ended) }
@@ -176,46 +240,120 @@ class CallTurnLoop(
 
     private suspend fun respond(text: String, ended: CompletableDeferred<CallEnd>) {
         val command = spokenCommand(text, nickname)?.let { command(it) }?.let(::sanitizeReply)
-        val answer = command ?: think(text, ended) ?: return
-        if (answer.isEmpty()) return
-        val spoken = speakableText(answer, CALL_REPLY_CHARS)
+        if (command == null) return think(text, ended)
+        val spoken = speakableText(command, CALL_REPLY_CHARS)
         if (spoken.isEmpty()) return
         log("call replying ${spoken.length} chars")
         if (!say(spoken)) return failed("speech", ended)
         turns += Turn(false, spoken)
         failures.set(0)
-        if (GOODBYE.containsMatchIn(answer)) {
+    }
+
+    // The reply is spoken sentence by sentence while Claude writes it: each finished sentence is synthesized (the next one while this one
+    // plays, at most one waiting) and played in order. From the first sentence queued to the last played the bot counts as speaking, so
+    // an onset in a gap between sentences barges in too. Barge-in cancels this whole scope: the brain turn, synthesis, the queue and
+    // playback; only the sentences actually played go into the call history.
+    private suspend fun think(text: String, ended: CompletableDeferred<CallEnd>) {
+        val heard = System.nanoTime()
+        val splitter = SentenceSplitter()
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        val raw = StringBuilder()
+        var budget = CALL_REPLY_CHARS
+        val queued = AtomicInteger()
+        val fillerStarted = AtomicBoolean()
+        val played = AtomicInteger()
+        val unspoken = AtomicInteger()
+        var lastEnd = 0L
+        val said = ArrayList<String>()
+        val voice = Mutex()
+        var outcome: BrainOutcome? = null
+        var speaking = false
+        try {
+            coroutineScope {
+                val pcms = Channel<Pair<String, ByteArray>>(1)
+
+                fun queue(sentence: String) {
+                    if (budget <= 0) return
+                    val clean = classifyReply(sentence, honourPass = true).takeIf { it.kind == ReplyKind.TEXT }?.text ?: return
+                    var line = speakableText(clean, CALL_REPLY_CHARS)
+                    if (line.isEmpty()) return
+                    // over the per-turn cap: the first sentence is cut, later ones are dropped
+                    if (line.length > budget) { if (queued.get() > 0) { budget = 0; return }; line = speakableText(line, budget) }
+                    budget -= line.length
+                    if (queued.getAndIncrement() == 0) {
+                        log("call first sentence cut ${elapsedMs(heard)} ms")
+                        speaking = true
+                        playing.incrementAndGet()
+                    }
+                    sentences.trySend(line)
+                }
+
+                launch {
+                    for (sentence in sentences) {
+                        val t = System.nanoTime()
+                        val pcm = speakQuietly(sentence)
+                        log("call tts ${sentence.length} chars in ${elapsedMs(t)} ms${if (pcm == null) " (failed)" else ""}")
+                        if (pcm == null) unspoken.incrementAndGet() else pcms.send(sentence to pcm)
+                    }
+                    pcms.close()
+                }
+                launch {
+                    for ((sentence, pcm) in pcms) voice.withLock {
+                        if (played.get() == 0) log("call first sentence ${elapsedMs(heard)} ms") else log("call sentence gap ${elapsedMs(lastEnd)} ms")
+                        play(pcm)
+                        lastEnd = System.nanoTime()
+                        played.incrementAndGet()
+                        said += sentence
+                    }
+                }
+                // the filler at 1.5 s, unless a sentence of the reply is already queued or playing
+                val hold = launch {
+                    delay(fillerAfterMs)
+                    val pcm = filler?.takeIf { it.isCompleted }?.await() ?: return@launch
+                    voice.withLock { if (queued.get() == 0) { fillerStarted.set(true); play(pcm) } }
+                }
+                outcome = try {
+                    withTimeoutOrNull(brainTimeoutMs) {
+                        brain(callPrompt(), text) { delta ->
+                            if (raw.isBlank() && delta.isNotBlank()) log("call first text ${elapsedMs(heard)} ms")
+                            raw.append(delta)
+                            splitter.feed(delta).forEach(::queue)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    BrainOutcome.Failed(e.message ?: "brain error")
+                }
+                // no partials (or an older CLI): the whole reply, still spoken sentence by sentence
+                if (raw.isBlank()) (outcome as? BrainOutcome.Output)?.let { raw.append(it.stdout); splitter.feed(it.stdout + "\n").forEach(::queue) }
+                splitter.finish()?.let(::queue)
+                sentences.close()
+                if (!fillerStarted.get()) hold.cancel()
+            }
+        } finally {
+            if (speaking) playing.decrementAndGet()
+            if (said.isNotEmpty()) turns += Turn(false, said.joinToString(" "))
+        }
+        when (val o = outcome) {
+            null -> return failed("brain (timed out after ${brainTimeoutMs / 1000}s)", ended)
+            is BrainOutcome.Failed -> return failed("brain (${failureLine(o.reason)})", ended)
+            is BrainOutcome.Output -> Unit
+        }
+        if (played.get() == 0 && unspoken.get() == 0) return
+        log("call replying ${said.sumOf { it.length }} chars in ${played.get()} sentences")
+        // one failure per turn however many of its sentences failed
+        if (played.get() == 0) return failed("speech", ended)
+        failures.set(0)
+        if (GOODBYE.containsMatchIn(raw) || GOODBYE.containsMatchIn((outcome as BrainOutcome.Output).stdout)) {
             delay(tailMs)
             hangup()
             ended.complete(CallEnd.GOODBYE)
         }
     }
 
-    private suspend fun think(text: String, ended: CompletableDeferred<CallEnd>): String? = coroutineScope {
-        val fillerStarted = AtomicBoolean()
-        val hold = launch {
-            delay(fillerAfterMs)
-            val pcm = filler?.takeIf { it.isCompleted }?.await() ?: return@launch
-            fillerStarted.set(true)
-            play(pcm)
-        }
-        val outcome = try {
-            withTimeoutOrNull(brainTimeoutMs) { brain(callPrompt(), text) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            BrainOutcome.Failed(e.message ?: "brain error")
-        }
-        if (!fillerStarted.get()) hold.cancel()
-        when (outcome) {
-            null -> { failed("brain (timed out after ${brainTimeoutMs / 1000}s)", ended); null }
-            is BrainOutcome.Failed -> { failed("brain (${failureLine(outcome.reason)})", ended); null }
-            is BrainOutcome.Output -> classifyReply(outcome.stdout).let { if (it.kind == ReplyKind.TEXT) it.text else "" }
-        }
-    }
-
     private fun callPrompt(): String = buildString {
-        appendLine("You are on a live voice call with $peer. Answer in at most two short spoken sentences, no markdown. Say GOODBYE to end the call.")
+        appendLine("You are on a live voice call with $peer. Talk like a person on the phone: one or two short sentences per turn unless $peer asks for detail. No lists, no markdown. Say GOODBYE to end the call.")
         persona?.let { appendLine(it) }
         appendLine("Call so far, oldest first (speech to text, may contain mistakes):")
         turns.takeLast(CALL_HISTORY_TURNS).forEach { appendLine("${if (it.owner) peer else "You"}: ${it.text}") }

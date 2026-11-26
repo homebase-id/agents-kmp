@@ -359,22 +359,32 @@ Each utterance becomes an in-memory WAV and goes through `transcribe=` (the temp
 
 - a one or two word `status`, `cancel`, `cancel <n>` or `new` runs that job command (the owner 1:1 context) and the answer is spoken;
 - anything else goes to the call brain (`callBrain`) with the owner conversation's chat tools. One Claude Code process serves the whole
-  call (`--input-format stream-json --output-format stream-json --verbose`, stdin held open, started when the call connects so its
-  startup overlaps the greeting): the first message is "You are on a live voice call with <owner>. Answer in at most two short spoken
-  sentences, no markdown. Say GOODBYE to end the call." plus the last 6 turns of the call, every later one only what the owner said.
+  call (`--input-format stream-json --output-format stream-json --verbose --include-partial-messages`, stdin held open, started when the
+  call connects so its startup overlaps the greeting): the first message is "You are on a live voice call with <owner>. Talk like a
+  person on the phone: one or two short sentences per turn unless <owner> asks for detail. No lists, no markdown. Say GOODBYE to end the
+  call." plus the last 6 turns of the call, every later one only what the owner said.
   A turn cancelled by barge-in or the 60 s limit is interrupted and its late result skipped; a process that dies is started once more
   (with the context again); at call end it is stopped (TERM first) and the tool lease released;
-- the reply goes to `callTts=`, ffmpeg decodes it to PCM and it is played. After 1.5 s without a reply the `callFiller` is played once;
-- `GOODBYE` in the reply is spoken, then the bot hangs up. The owner talking while the bot speaks cuts the bot off (barge-in): playback is
-  flushed and the reply in flight is cancelled.
+- the reply is spoken while Claude writes it: text deltas (`stream_event` / `content_block_delta` / `text_delta`) are cut into sentences
+  (at . ! ? followed by a space, or a newline; not after Dr., Mr., e.g. and the like or an initial, not inside 3.5 or a URL; pieces
+  under 12 characters merge with the next), each sentence goes to `callTts=` (the next one is synthesized while this one plays, one
+  waiting at most) and is played in order. A CLI that sends no partials still gets its whole result spoken sentence by sentence.
+  Markdown is stripped per sentence, `PASS`/`NO_REPLY` are never spoken, and sentences past 300 characters a turn are dropped. If no
+  sentence is queued after 1.5 s the `callFiller` is played once;
+- `GOODBYE` anywhere in the reply (even split across deltas) is spoken, then the bot hangs up. The owner talking while the bot speaks,
+  including the gaps between sentences, cuts the bot off (barge-in): playback is flushed, the queued sentences dropped and the brain turn
+  interrupted; the call history keeps only the sentences actually played.
 
-Limits: `callMaxMinutes`, 3 consecutive transcribe, brain or speech failures (the bot says "I'm losing you." and hangs up) and 60 s per
+Limits: `callMaxMinutes`, 3 consecutive transcribe, brain or speech failures (a turn counts once, however many of its sentences failed) (the bot says "I'm losing you." and hangs up) and 60 s per
 brain turn. After the call a one-line `call notes: ...` summary (a brain one-liner over the transcript, or the last thing the owner said if
 the brain fails) is posted to the owner 1:1 so the chat history keeps what was agreed. Transcripts live in memory for the call only; the
 only trace in `agent.log` is length-only lines (`call heard 23 chars in 1840 ms`).
 
-Latency per turn is segment end (700 ms) + transcribe + brain + `callTts` + playback start; one real call took 11.5 s a turn before the
-call brain kept one process. Measured on the G14 (load average 13 to 15, so
+Latency per turn is segment end (700 ms) + transcribe + time to the first sentence + `callTts` of that sentence; one real call took
+11.5 s a turn before the call brain kept one process, and 19.5 s of silence with one process but the whole 231-character reply
+synthesized before playing (brain 3.4 s, `callTts` 14.1 s). Each turn logs `call heard ... transcribed in N ms`, `call first text N ms`,
+`call first sentence cut N ms`, `call first sentence N ms` (first audio queued), `call tts <chars> chars in N ms` per sentence,
+`call sentence gap N ms` and `call brain N ms` (to the result), each counted from the transcript. Measured on the G14 (load average 13 to 15, so
 pessimistic):
 
 | piece | measured | note |

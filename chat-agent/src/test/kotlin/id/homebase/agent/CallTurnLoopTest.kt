@@ -89,7 +89,7 @@ class CallTurnLoopTest {
     ) {
         val frames = Channel<ShortArray>(Channel.UNLIMITED)
         val transcripts = ArrayDeque<String?>()
-        val brainReplies = ArrayDeque<suspend () -> BrainOutcome>()
+        val brainReplies = ArrayDeque<suspend (suspend (String) -> Unit) -> BrainOutcome>()
         val prompts = CopyOnWriteArrayList<String>()
         val spoken = CopyOnWriteArrayList<String>()
         val commands = CopyOnWriteArrayList<OperatorCommand>()
@@ -100,12 +100,12 @@ class CallTurnLoopTest {
 
         fun say(text: String?) = transcripts.addLast(text)
         fun brain(text: String) = brainReplies.addLast { BrainOutcome.Output(text) }
-        fun brainWith(block: suspend () -> BrainOutcome) = brainReplies.addLast(block)
+        fun brainWith(block: suspend (suspend (String) -> Unit) -> BrainOutcome) = brainReplies.addLast(block)
 
         fun loop() = CallTurnLoop(
             peer = owner, nickname = "agent", frames = frames.receiveAsFlow(), audio = audio,
             transcribe = { _, _ -> transcripts.removeFirstOrNull() },
-            brain = { prompt, _ -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke() ?: BrainOutcome.Output("ok") },
+            brain = { prompt, _, stream -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke(stream) ?: BrainOutcome.Output("ok") },
             speak = { text -> spoken += text; speakResult },
             command = { commands += it; commandReply },
             postNotes = { notes += it },
@@ -130,7 +130,7 @@ class CallTurnLoopTest {
         assertEquals(listOf("It is noon."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
         assertEquals(listOf(960 * 50), rig.audio.played)
         val prompt = rig.prompts.single()
-        assertTrue("live voice call with $owner" in prompt && "at most two short spoken sentences" in prompt && "Say GOODBYE to end the call" in prompt)
+        assertTrue("live voice call with $owner" in prompt && "one or two short sentences per turn" in prompt && "No lists, no markdown" in prompt && "Say GOODBYE to end the call" in prompt)
         assertTrue("$owner: what time is it" in prompt)
         run.cancel()
     }
@@ -368,6 +368,157 @@ class CallTurnLoopTest {
         assertTrue(quiet.notes.isEmpty())
     }
 
+    private suspend fun (suspend (String) -> Unit).write(vararg pieces: String) = pieces.forEach { this(it) }
+
+    @Test
+    fun streamedSentencesArePlayedInOrderAsEachIsCompleteBeforeTheResult() = runTest {
+        val rig = Rig(FakeAudio().also { it.playMs = 500 })
+        rig.say("tell me about the build")
+        rig.brainWith { s ->
+            s.write("The build is ", "green on main. ", "Two tests ")
+            delay(3_000)
+            s.write("were flaky but passed on retry. ")
+            delay(3_000)
+            BrainOutcome.Output("The build is green on main. Two tests were flaky but passed on retry.")
+        }
+        val run = start(rig)
+        rig.utterance()
+        runCurrent()
+        assertEquals(listOf("The build is green on main."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        advanceTimeBy(600)
+        assertEquals(1, rig.audio.played.size)
+        advanceTimeBy(3_000)
+        assertEquals(listOf("The build is green on main.", "Two tests were flaky but passed on retry."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        // both played while the brain is still before its result (at 6 s)
+        assertEquals(2, rig.audio.played.size)
+        assertTrue(testScheduler.currentTime < 6_000)
+        run.cancel()
+    }
+
+    @Test
+    fun theFillerIsNotPlayedWhenTheFirstSentenceStreamsInTime() = runTest {
+        val rig = Rig()
+        rig.say("hard question")
+        rig.brainWith { s -> s.write("Here is the first part. "); delay(4_000); s.write("And the rest of it."); BrainOutcome.Output("x") }
+        val run = start(rig)
+        runCurrent()
+        rig.utterance()
+        advanceTimeBy(6_000)
+        assertEquals(2, rig.audio.played.size)
+        run.cancel()
+    }
+
+    @Test
+    fun withoutPartialsTheWholeResultIsStillSpokenSentenceBySentence() = runTest {
+        val rig = Rig()
+        rig.say("hi"); rig.brain("Hello there, Sam. The deploy finished at noon.")
+        val run = start(rig)
+        rig.utterance()
+        runCurrent()
+        assertEquals(listOf("Hello there, Sam.", "The deploy finished at noon."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        assertEquals(2, rig.audio.played.size)
+        run.cancel()
+    }
+
+    @Test
+    fun aBargeInMidReplyStopsPlaybackDropsTheQueueAndOnlyPlayedSentencesAreRemembered() = runTest {
+        val rig = Rig(FakeAudio().also { it.playMs = 5_000 })
+        rig.say("tell me a story")
+        rig.brainWith { s -> s.write("Once upon a time there was a hobbit. ", "He lived in a hole in the ground. ", "It was a comfortable hole. "); delay(20_000); BrainOutcome.Output("late") }
+        rig.say("stop, what is two plus two"); rig.brain("Four, of course.")
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(6_000) // the first sentence played, the second is playing
+        assertEquals(1, rig.audio.played.size)
+        rig.audio.playMs = 0
+        rig.voice(800)
+        rig.silence(900)
+        runCurrent()
+        assertEquals(1, rig.audio.cancelled.get())
+        assertTrue(rig.audio.flushes.get() >= 1)
+        // the third sentence was never played; the next turn got its own reply
+        assertEquals(listOf(960 * 50, 960 * 50), rig.audio.played)
+        assertTrue("Four, of course." in rig.spoken)
+        assertTrue("You: Once upon a time there was a hobbit." in rig.prompts.last())
+        assertTrue("comfortable hole" !in rig.prompts.last() && "hole in the ground" !in rig.prompts.last())
+        run.cancel()
+    }
+
+    @Test
+    fun anOnsetInTheGapBetweenSentencesBargesIn() = runTest {
+        val rig = Rig(FakeAudio().also { it.playMs = 500 })
+        rig.say("tell me two things")
+        rig.brainWith { s -> s.write("The first thing is this. "); delay(10_000); s.write("The second thing is that."); BrainOutcome.Output("x") }
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(1_000) // the first sentence finished, the brain is still writing
+        assertEquals(1, rig.audio.played.size)
+        rig.voice(100)
+        runCurrent()
+        assertTrue(rig.audio.flushes.get() >= 1)
+        advanceTimeBy(15_000)
+        assertTrue("The second thing is that." !in rig.spoken)
+        run.cancel()
+    }
+
+    @Test
+    fun passIsNeverSpokenAndAGoodbyeSplitAcrossChunksEndsTheCall() = runTest {
+        val rig = Rig()
+        rig.say("nothing"); rig.brainWith { s -> s.write("PA", "SS"); BrainOutcome.Output("PASS") }
+        rig.say("thanks, bye"); rig.brainWith { s -> s.write("Talk to you later, Sam. GOOD", "BYE"); BrainOutcome.Output("Talk to you later, Sam. GOODBYE") }
+        val run = start(rig)
+        rig.utterance(); runCurrent()
+        assertTrue(rig.spoken.none { "PASS" in it })
+        assertTrue(rig.audio.played.isEmpty())
+        rig.utterance(); runCurrent()
+        assertEquals(CallEnd.GOODBYE, run.await())
+        assertEquals(1, rig.hangups.get())
+    }
+
+    @Test
+    fun theReplyCapDropsSentencesPastIt() = runTest {
+        val rig = Rig()
+        val long = "This sentence is exactly about fifty characters ok. "
+        rig.say("go on"); rig.brainWith { s -> repeat(10) { s.write(long) }; BrainOutcome.Output("x") }
+        val run = start(rig)
+        rig.utterance(); runCurrent()
+        val said = rig.spoken.filter { it != DEFAULT_CALL_FILLER }
+        assertTrue(said.sumOf { it.length } <= CALL_REPLY_CHARS)
+        assertEquals(CALL_REPLY_CHARS / long.trim().length, said.size)
+        run.cancel()
+    }
+
+    @Test
+    fun failedSentencesInOneReplyCountAsOneFailure() = runTest {
+        val rig = Rig().also { it.speakResult = null }
+        rig.say("a"); rig.brain("First sentence here. Second sentence here. Third sentence here.")
+        rig.say("b"); rig.brain("Another one fails. And this too. And this.")
+        val run = start(rig)
+        repeat(2) { rig.utterance(); runCurrent() }
+        assertTrue(run.isActive)
+        assertEquals(0, rig.hangups.get())
+        run.cancel()
+    }
+
+    @Test
+    fun sentenceSplitterEdgeCases() {
+        fun split(vararg chunks: String): List<String> {
+            val s = SentenceSplitter()
+            return chunks.flatMap { s.feed(it) } + listOfNotNull(s.finish())
+        }
+        assertEquals(listOf("It costs 3.5 euros per month.", "That is cheap."), split("It costs 3", ".", "5 euros per month. That is cheap."))
+        assertEquals(listOf("Dr. Watson met Mr. Holmes today.", "They talked, e.g. about tea."), split("Dr. Watson met Mr. Holmes today. They talked, e.g. about tea."))
+        assertEquals(listOf("See example.com/a?b=1 for the docs.", "Or ask J. R. R. Tolkien."), split("See example.com/a?b=1 for the docs. Or ask J. R. R. Tolkien."))
+        assertEquals(listOf("Yes. That works for me.", "no trailing punctuation"), split("Yes. That works for me. no trailing punctuation"))
+        assertEquals(listOf("Ok!", ), split("Ok!"))
+        assertEquals(listOf("First line of text", "Hi. Second line here."), split("First line of text\nHi.\nSecond line here."))
+        assertEquals(listOf("Really?! I did not know that."), split("Really?! I did not know that."))
+        assertEquals(listOf("He said \"stop now please.\"", "Then left."), split("He said \"stop now please.\" Then left."))
+        val s = SentenceSplitter()
+        assertEquals(listOf("The first one is done."), s.feed("The first one is done. The sec"))
+        assertEquals(emptyList(), s.feed("ond one is not"))
+    }
+
     private class FakeCall : CallSession {
         val mutable = MutableStateFlow(CallState())
         override val state: StateFlow<CallState> = mutable.asStateFlow()
@@ -506,7 +657,7 @@ class CallTurnLoopTest {
                         heardMs.set(ms)
                         if (ms in 500..2_500) "hello" else ""
                     },
-                    brain = { _, _ -> BrainOutcome.Output("hi GOODBYE") },
+                    brain = { _, _, _ -> BrainOutcome.Output("hi GOODBYE") },
                     speak = { tonePcm(600) },
                     command = { null },
                     postNotes = { },

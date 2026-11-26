@@ -516,6 +516,23 @@ fun streamJsonInput(prompt: String, attachments: List<Attachment>): String {
 fun isResultEvent(line: String) = line.contains("\"result\"") &&
     runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject["type"]?.jsonPrimitive?.contentOrNull == "result" }.getOrDefault(false)
 
+// --include-partial-messages: {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}}
+// gives that text; a new text block gives "\n" so text before and after a tool call is not run together. Subagent events (parent_tool_use_id
+// set) are skipped.
+fun streamTextDelta(line: String): String? {
+    if (!line.contains("\"stream_event\"")) return null
+    val o = runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null
+    if (o["type"]?.jsonPrimitive?.contentOrNull != "stream_event") return null
+    if (o["parent_tool_use_id"]?.let { it is JsonPrimitive && it.contentOrNull != null } == true) return null
+    val event = o["event"] as? JsonObject ?: return null
+    fun JsonObject?.type() = this?.get("type")?.jsonPrimitive?.contentOrNull
+    return when (event.type()) {
+        "content_block_delta" -> (event["delta"] as? JsonObject)?.takeIf { it.type() == "text_delta" }?.get("text")?.jsonPrimitive?.contentOrNull
+        "content_block_start" -> "\n".takeIf { (event["content_block"] as? JsonObject).type() == "text" }
+        else -> null
+    }
+}
+
 private fun lastResultEvent(stdout: String) = stdout.lineSequence().mapNotNull { line ->
     runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull()
 }.lastOrNull { it["type"]?.jsonPrimitive?.contentOrNull == "result" }

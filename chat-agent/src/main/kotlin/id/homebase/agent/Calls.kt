@@ -8,6 +8,7 @@ import id.homebase.api.client.liverelay.LiveRelayProvider
 import id.homebase.api.client.calling.CallIceServer
 import id.homebase.api.client.websockets.StunUrlStore
 import id.homebase.api.common.OdinId
+import id.homebase.chat.services.calling.CallChannel
 import id.homebase.chat.services.calling.CallDirection
 import id.homebase.chat.services.calling.CallEndReason
 import id.homebase.chat.services.calling.CallEngine
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.filter
@@ -445,6 +447,9 @@ class AgentCalls(
 
     init {
         inbound.start(scope)
+        log("calls listen on channel ${CallChannel.keyFor(session.identity.toString())}")
+        // calls have no other trace in the log: without this a call that never rings here is invisible
+        scope.launch { service.state.map { "${it.phase} ${it.direction} ${it.peer}" }.distinctUntilChanged().collect { log("call state $it") } }
         scope.launch {
             remote.frames.map { rms(it) }.filter { it > 0.01 }.first()
             log("remote audio level ${"%.3f".format(java.util.Locale.ROOT, remote.level)}")

@@ -95,7 +95,12 @@ fun sessionConnector(session: Session, verbose: Boolean, log: (String) -> Unit, 
                     if (frame !is Frame.Text) continue
                     val note = runCatching { OdinSystemSerializer.deserialize<ClientNotificationPayload>(decrypt(frame.readText())) }
                         .getOrNull() ?: continue
-                    events?.let { bus -> relayEvents(note).forEach { bus.emit(it) } }
+                    events?.let { bus ->
+                        relayEvents(note).forEach {
+                            if (it is BackendEvent.LiveRelayReceived) log("live relay from ${it.senderOdinId} channel ${it.channelKey}")
+                            bus.emit(it)
+                        }
+                    }
                     when (note.notificationType) {
                         ClientNotificationType.deviceHandshakeSuccess -> {
                             up = true

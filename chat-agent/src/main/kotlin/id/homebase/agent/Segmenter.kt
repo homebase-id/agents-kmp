@@ -27,7 +27,12 @@ sealed interface SegmentEvent {
     class Done(val utterance: Utterance) : SegmentEvent
 }
 
-class Segmenter(private val inputRate: Int = CALL_SAMPLE_RATE, private val channels: Int = 1) {
+fun interface AudioSegmenter {
+    fun feed(chunk: ShortArray): List<SegmentEvent>
+}
+
+/** The fixed rule: energy onset after 60 ms, end after 700 ms of silence. Used when the turn models are not loaded. */
+class Segmenter(private val inputRate: Int = CALL_SAMPLE_RATE, private val channels: Int = 1) : AudioSegmenter {
     init {
         require(inputRate % SEGMENT_RATE == 0 && channels >= 1) { "input rate $inputRate must be a multiple of $SEGMENT_RATE" }
     }
@@ -51,7 +56,7 @@ class Segmenter(private val inputRate: Int = CALL_SAMPLE_RATE, private val chann
     private val body = ArrayList<ShortArray>()
     private var bodyFramesToLastVoiced = 0
 
-    fun feed(chunk: ShortArray): List<SegmentEvent> {
+    override fun feed(chunk: ShortArray): List<SegmentEvent> {
         val mono = downsample(chunk)
         val all = if (carry.isEmpty()) mono else carry + mono
         val events = ArrayList<SegmentEvent>()
@@ -151,6 +156,166 @@ class Segmenter(private val inputRate: Int = CALL_SAMPLE_RATE, private val chann
         events += SegmentEvent.Done(Utterance(pcm, startFrame * SEGMENT_FRAME_MS, (startFrame + frames) * SEGMENT_FRAME_MS))
     }
 }
+
+const val VAD_FRAME_MS = VAD_FRAME_SAMPLES * 1000 / SEGMENT_RATE
+const val VAD_SPEECH = 0.5f
+const val VAD_SILENCE = 0.35f
+const val VAD_START_MS = 96
+const val BARGE_IN_SPEECH_MS = 250
+const val TURN_CHECK_SILENCE_MS = 200
+const val TURN_MAX_SILENCE_MS = 1_600
+const val TURN_COMPLETE = 0.5f
+private const val VAD_PREROLL_FRAMES = 2
+
+private fun framesFor(ms: Int) = (ms + VAD_FRAME_MS - 1) / VAD_FRAME_MS
+
+/**
+ * Silero VAD on 32 ms frames finds speech; after [TURN_CHECK_SILENCE_MS] of silence smart-turn decides: complete (p >= 0.5) ends the
+ * utterance, otherwise it ends after [TURN_MAX_SILENCE_MS] of silence unless speech resumes. While [agentSpeaking], speech must last
+ * [BARGE_IN_SPEECH_MS] before it counts (its onset is the barge-in), so short bursts of the bot's own echo do not cut it off.
+ */
+class VadSegmenter(
+    private val vad: SpeechProbability,
+    private val turn: TurnCompletion,
+    private val agentSpeaking: () -> Boolean = { false },
+    private val log: (String) -> Unit = {},
+    inputRate: Int = CALL_SAMPLE_RATE,
+    private val channels: Int = 1,
+) : AudioSegmenter {
+    init {
+        require(inputRate % SEGMENT_RATE == 0 && channels >= 1) { "input rate $inputRate must be a multiple of $SEGMENT_RATE" }
+    }
+
+    private val decimator = (inputRate / SEGMENT_RATE).takeIf { it > 1 }?.let(::Decimator)
+    private val checkFrames = framesFor(TURN_CHECK_SILENCE_MS)
+    private val capFrames = framesFor(TURN_MAX_SILENCE_MS)
+    private val fallbackFrames = framesFor(SEGMENT_END_SILENCE_MS)
+    private val maxFrames = SEGMENT_MAX_MS / VAD_FRAME_MS
+    private val minFrames = framesFor(SEGMENT_MIN_MS)
+
+    private var carry = FloatArray(0)
+    private var frameIndex = 0L
+    private var speaking = false
+    private val pending = ArrayList<FloatArray>()
+    private var voicedRun = 0
+    private var startFrame = 0L
+    private val body = ArrayList<FloatArray>()
+    private var lastVoiced = 0
+    private var silentRun = 0
+    private var endFrames = capFrames
+    private var lastP: Float? = null
+
+    override fun feed(chunk: ShortArray): List<SegmentEvent> {
+        val mono = FloatArray(chunk.size / channels) { i ->
+            var sum = 0
+            for (c in 0 until channels) sum += chunk[i * channels + c]
+            sum / (channels * 32768f)
+        }
+        val down = decimator?.feed(mono) ?: mono
+        val all = if (carry.isEmpty()) down else carry + down
+        val events = ArrayList<SegmentEvent>()
+        var offset = 0
+        while (all.size - offset >= VAD_FRAME_SAMPLES) {
+            frame(all.copyOfRange(offset, offset + VAD_FRAME_SAMPLES), events)
+            offset += VAD_FRAME_SAMPLES
+        }
+        carry = all.copyOfRange(offset, all.size)
+        return events
+    }
+
+    private fun frame(samples: FloatArray, events: MutableList<SegmentEvent>) {
+        val p = vad.speech(samples)
+        val index = frameIndex++
+        if (!speaking) return idle(samples, p, index, events)
+        body += samples
+        if (p >= VAD_SILENCE) {
+            silentRun = 0
+            lastVoiced = body.size
+            endFrames = capFrames
+        } else {
+            silentRun++
+            if (silentRun == checkFrames) {
+                lastP = try {
+                    turn.complete(flatten(body.takeLast(WhisperFeatures.SAMPLES / VAD_FRAME_SAMPLES)))
+                } catch (e: Exception) {
+                    log("call smart-turn failed (${e.message}), this turn ends after $SEGMENT_END_SILENCE_MS ms of silence")
+                    null
+                }
+                endFrames = lastP?.let { if (it >= TURN_COMPLETE) checkFrames else capFrames } ?: fallbackFrames
+            }
+            if (silentRun >= endFrames) return finish(events)
+        }
+        if (body.size >= maxFrames) {
+            emit(body.size, events)
+            body.clear()
+            lastVoiced = 0
+            silentRun = 0
+            startFrame = index + 1
+        }
+    }
+
+    private fun idle(samples: FloatArray, p: Float, index: Long, events: MutableList<SegmentEvent>) {
+        pending += samples
+        if (p >= VAD_SPEECH) voicedRun++ else voicedRun = 0
+        val bargeIn = agentSpeaking()
+        if (voicedRun < framesFor(if (bargeIn) BARGE_IN_SPEECH_MS else VAD_START_MS)) {
+            while (pending.size > voicedRun + VAD_PREROLL_FRAMES) pending.removeAt(0)
+            return
+        }
+        speaking = true
+        startFrame = index + 1 - pending.size
+        body.addAll(pending)
+        pending.clear()
+        lastVoiced = body.size
+        silentRun = 0
+        endFrames = capFrames
+        lastP = null
+        if (bargeIn) log("call barge-in after ${voicedRun * VAD_FRAME_MS} ms speech")
+        voicedRun = 0
+        events += SegmentEvent.Onset(startFrame * VAD_FRAME_MS)
+    }
+
+    private fun finish(events: MutableList<SegmentEvent>) {
+        val p = lastP?.let { "smart-turn p=${"%.2f".format(java.util.Locale.ROOT, it)}" } ?: "smart-turn unavailable"
+        log("call turn end after ${silentRun * VAD_FRAME_MS} ms silence ($p)")
+        emit(lastVoiced, events)
+        body.clear()
+        speaking = false
+        silentRun = 0
+        lastVoiced = 0
+    }
+
+    private fun emit(frames: Int, events: MutableList<SegmentEvent>) {
+        if (frames < minFrames) return
+        val pcm = ShortArray(frames * VAD_FRAME_SAMPLES)
+        for (i in 0 until frames) for (j in 0 until VAD_FRAME_SAMPLES) {
+            pcm[i * VAD_FRAME_SAMPLES + j] = (body[i][j] * 32768f).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        events += SegmentEvent.Done(Utterance(pcm, startFrame * VAD_FRAME_MS, (startFrame + frames) * VAD_FRAME_MS))
+    }
+
+    private fun flatten(frames: List<FloatArray>): FloatArray {
+        val out = FloatArray(frames.size * VAD_FRAME_SAMPLES)
+        frames.forEachIndexed { i, f -> f.copyInto(out, i * VAD_FRAME_SAMPLES) }
+        return out
+    }
+}
+
+/** The call's segmenter: silero VAD + smart-turn when both models load, else the fixed 700 ms rule (logged once per call). */
+fun callSegmenter(
+    log: (String) -> Unit,
+    models: Result<TurnModels> = TurnModels.shared,
+    agentSpeaking: () -> Boolean,
+): AudioSegmenter = models.fold(
+    onSuccess = {
+        log("call turn detection: silero vad + smart-turn (${it.dir.path})")
+        VadSegmenter(it.newVad(), it, agentSpeaking, log)
+    },
+    onFailure = {
+        log("call turn detection: fixed $SEGMENT_END_SILENCE_MS ms silence, turn models not loaded: ${it.message}")
+        Segmenter()
+    },
+)
 
 fun wavBytes(pcm: ShortArray, rate: Int = SEGMENT_RATE): ByteArray {
     val data = pcm.size * 2

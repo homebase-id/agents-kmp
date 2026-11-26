@@ -145,7 +145,7 @@ class CallTurnLoop(
     suspend fun run(greeting: String? = null): CallEnd = coroutineScope {
         val ended = CompletableDeferred<CallEnd>()
         val utterances = Channel<Utterance>(Channel.UNLIMITED)
-        val segmenter = Segmenter()
+        val segmenter = callSegmenter(log) { playing.get() > 0 }
         launch {
             delay(maxMinutes * 60_000L)
             log("call reached callMaxMinutes=$maxMinutes")

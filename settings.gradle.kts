@@ -36,6 +36,7 @@ dependencyResolutionManagement {
             from(files("chat-kmp/gradle/libs.versions.toml"))
             library("mcp-kotlin-sdk-server", "io.modelcontextprotocol:kotlin-sdk-server:0.14.0")
             library("slf4j-nop", "org.slf4j:slf4j-nop:2.0.17")
+            library("onnxruntime", "com.microsoft.onnxruntime:onnxruntime:1.31.1")
         }
     }
 }

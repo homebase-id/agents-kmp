@@ -368,8 +368,26 @@ writes the call log entry; the bot writes nothing extra for an inbound call.
 
 ### Call loop
 
-Remote audio (48 kHz, downmixed to mono if needed) is cut into utterances by an energy detector on 20 ms frames with an adaptive noise
-floor: speech starts after 3 voiced frames, ends after 700 ms of silence, utterances under 400 ms are dropped, and one is cut at 20 s.
+Remote audio (48 kHz, downmixed to mono if needed) is low-pass filtered to 16 kHz and cut into utterances by two ONNX models
+(onnxruntime, CPU) that ship in the tarball's `models/`:
+
+- [Silero VAD](https://github.com/snakers4/silero-vad) v6.2.3 (MIT, 2.3 MB) gives a speech probability per 32 ms frame, its state
+  carried across the call. Speech starts after 96 ms at p >= 0.5; frames under 0.35 count as silence once it has started.
+- After 200 ms of silence (7 frames, 224 ms) [smart-turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) (BSD-2-Clause, 8.7 MB
+  int8) scores the last 8 s of the utterance (Whisper log-mel features, ported from the reference `inference.py` and checked against it in
+  `TurnDetectionTest`). p >= 0.5 ends the turn there; otherwise the bot keeps listening and the turn ends after 1.6 s of silence unless
+  speech resumes, so a mid-thought pause no longer splits a sentence in two. Each turn logs `call turn end after 224 ms silence
+  (smart-turn p=0.91)`.
+- While the bot is speaking, speech must last 250 ms (8 frames) before it starts an utterance or counts as barge-in, so short bursts of
+  the bot's own voice coming back through the phone do not cut it off (`call barge-in after 256 ms speech`).
+- Utterances under 400 ms are dropped and one is cut at 20 s.
+
+Measured on an M-series Mac: smart-turn 56 ms per check (31 ms of it the features), Silero 0.12 ms per frame. The models are looked up
+in `$CHAT_AGENT_MODELS`, else `models/` next to the install's `lib/` (`/opt/chat-agent/models` in the image). If they do not load, the
+call says so in the log (`call turn detection: fixed 700 ms silence, turn models not loaded: ...`) and falls back to the old rule: an
+energy detector on 20 ms frames with an adaptive noise floor, speech after 3 voiced frames (60 ms, also the barge-in), end after 700 ms
+of silence.
+
 Each utterance becomes an in-memory WAV and goes to the warm `callTranscribe=` server, or through `transcribe=` (the temp copy is
 deleted) when that is unset or down; each logs `call transcribed N chars in M ms` (whisper filler such as
 `[BLANK_AUDIO]` or `(silence)` is ignored). Then:
@@ -397,7 +415,7 @@ brain turn. After the call a one-line `call notes: ...` summary (a brain one-lin
 the brain fails) is posted to the owner 1:1 so the chat history keeps what was agreed. Transcripts live in memory for the call only; the
 only trace in `agent.log` is length-only lines (`call heard 23 chars in 1840 ms`).
 
-Latency per turn is segment end (700 ms) + transcribe + time to the first sentence + `callTts` of that sentence; one real call took
+Latency per turn is segment end (about 0.3 s for a finished sentence, up to 1.6 s otherwise) + transcribe + time to the first sentence + `callTts` of that sentence; one real call took
 11.5 s a turn before the call brain kept one process, and 19.5 s of silence with one process but the whole 231-character reply
 synthesized before playing (brain 3.4 s, `callTts` 14.1 s). Each turn logs `call heard ... transcribed in N ms`, `call first text N ms`,
 `call first sentence cut N ms`, `call first sentence N ms` (first audio queued), `call tts <chars> chars in N ms` per sentence,
@@ -406,7 +424,7 @@ pessimistic):
 
 | piece | measured | note |
 |---|---|---|
-| silence that ends an utterance | 0.7 s | fixed |
+| silence that ends an utterance | 0.7 s | the old fixed rule; now 224 ms + 56 ms smart-turn when it says complete, else 1.6 s (not yet measured on the G14) |
 | KittenTTS 2 (`tts=` default), 16 words | 89 to 96 s for 5.5 to 8.3 s of audio | 11 to 17x slower than real time, 47 s cold start, 7.4 GB RSS |
 | transcribe (`whisper.cpp`, base) | 0.4 to 1.2 s on a real call with `transcribe.sh` | a warm `callTranscribe` server drops the process start and model load, see Voice notes |
 | call brain (sonnet, effort low) | 9.2 s with a fresh `claude -p` per turn | most of it the CLI's startup (6 to 7 s to first token); one process per call now pays that once, `call brain N ms` in the log shows each turn |
@@ -427,7 +445,8 @@ are passed to it as the same `TTS_*` environment variables and can be ignored.
 ## Deploy (Linux box, systemd)
 
 1. Build the tarball on the dev machine (JDK 21): `./gradlew :chat-agent:distTar` produces
-   `tools/chat-agent/build/distributions/chat-agent.tar.gz` (about 30 MB; only a JDK 21 is needed on the box, no Gradle).
+   `tools/chat-agent/build/distributions/chat-agent.tar.gz` (about 135 MB, the turn models and onnxruntime included; only a JDK 21 is needed on the box, no Gradle). The build fetches the two
+   models once into `build/models` and fails if a sha256 differs from the one pinned in `build.gradle.kts`.
    Alternative: `git pull` this branch on the box and run `./gradlew :chat-agent:installDist` there.
 2. Send it: `tailscale file cp tools/chat-agent/build/distributions/chat-agent.tar.gz <box>:` then on the box
    `tailscale file get ~/Downloads && tar -xzf ~/Downloads/chat-agent.tar.gz -C ~` (gives `~/chat-agent/`).
@@ -473,6 +492,9 @@ then in agent.conf `callTranscribe=http://127.0.0.1:8178` and `callTranscribeSer
 
 The webrtc-java native (`libwebrtc-java.so`, unpacked at first use into the temp dir) links against these; run `ldd` on it inside the image
 and add whatever it reports missing (the list above is the expected set, unverified until the first build). Rebuild the image tag, then change `Image=` in the quadlet.
+The turn models need no Dockerfile change: they are in the tarball's `models/`, so the image has them at `/opt/chat-agent/models`, and
+onnxruntime's native (`libonnxruntime.so`, from `lib/onnxruntime-slim.jar`, also unpacked into the temp dir) needs only glibc, libstdc++ and libgcc_s
+(its `NEEDED` list), which the base image has. Check the startup of the first call in the log for `call turn detection: silero vad + smart-turn`.
 `gradle :chat-agent:trimmedTest` must pass before building the tarball.
 
 ### Smoke test for calls (owner only)
@@ -484,7 +506,8 @@ Nobody else should be called. Do this once after deploying, with the owner at th
 2. From the owner's phone open the bot's 1:1 and place a call. The bot should answer after about 1 s (log `answered incoming call from <owner>`).
 3. Say a sentence. Expect `call heard N chars`, then `call replying N chars`, then the spoken answer (with a slow `callTts` this is where it
    fails; see Choosing a fast callTts engine).
-4. Interrupt the bot mid-sentence: log `call barge-in`, the voice stops.
+4. Interrupt the bot mid-sentence: log `call barge-in after N ms speech` and `call barge-in`, the voice stops. Pause mid-sentence for
+   about a second: one `call turn end ... (smart-turn p=...)` for the whole sentence, not two.
 5. Say "status": the spoken job status, no brain run. Say goodbye: the bot says `GOODBYE` and hangs up.
 6. Check the owner 1:1 for the `call notes: ...` message, and `agent.log` for length-only lines (no transcript text).
 7. Call from a second, non-operator account (or ask someone to): it is declined at once, `declining incoming call from <domain>`.

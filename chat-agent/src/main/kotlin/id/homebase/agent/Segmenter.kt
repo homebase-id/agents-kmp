@@ -25,10 +25,16 @@ class Utterance(val pcm16k: ShortArray, val startMs: Long, val endMs: Long) {
 sealed interface SegmentEvent {
     class Onset(val atMs: Long) : SegmentEvent
     class Done(val utterance: Utterance) : SegmentEvent
+    // a mid-thought pause: PAUSE_MS of silence that smart-turn scored as not complete; speechMs = the utterance's speech so far
+    class Pause(val atMs: Long, val speechMs: Long) : SegmentEvent
+    // speech again after a Pause, in the same utterance
+    data object Resume : SegmentEvent
 }
 
 fun interface AudioSegmenter {
     fun feed(chunk: ShortArray): List<SegmentEvent>
+    // between an onset and its end (or its drop as too short)
+    val inSpeech: Boolean get() = false
 }
 
 /** The fixed rule: energy onset after 60 ms, end after 700 ms of silence. Used when the turn models are not loaded. */
@@ -49,6 +55,7 @@ class Segmenter(private val inputRate: Int = CALL_SAMPLE_RATE, private val chann
     private val calibration = ArrayList<Double>()
 
     private var speaking = false
+    override val inSpeech get() = speaking
     private var pendingVoiced = 0
     private var silentRun = 0
     private var startFrame = 0L
@@ -165,6 +172,7 @@ const val BARGE_IN_SPEECH_MS = 250
 const val TURN_CHECK_SILENCE_MS = 200
 const val TURN_MAX_SILENCE_MS = 1_600
 const val TURN_COMPLETE = 0.5f
+const val PAUSE_MS = 400
 private const val VAD_PREROLL_FRAMES = 2
 
 private fun framesFor(ms: Int) = (ms + VAD_FRAME_MS - 1) / VAD_FRAME_MS
@@ -196,6 +204,7 @@ class VadSegmenter(
     private var carry = FloatArray(0)
     private var frameIndex = 0L
     private var speaking = false
+    override val inSpeech get() = speaking
     private val pending = ArrayList<FloatArray>()
     private var voicedRun = 0
     private var startFrame = 0L
@@ -204,6 +213,8 @@ class VadSegmenter(
     private var silentRun = 0
     private var endFrames = capFrames
     private var lastP: Float? = null
+    private val pauseFrames = framesFor(PAUSE_MS)
+    private var paused = false
 
     override fun feed(chunk: ShortArray): List<SegmentEvent> {
         val mono = FloatArray(chunk.size / channels) { i ->
@@ -229,6 +240,7 @@ class VadSegmenter(
         if (!speaking) return idle(samples, p, index, events)
         body += samples
         if (p >= VAD_SILENCE) {
+            if (paused) { paused = false; events += SegmentEvent.Resume }
             silentRun = 0
             lastVoiced = body.size
             endFrames = capFrames
@@ -244,6 +256,10 @@ class VadSegmenter(
                 endFrames = lastP?.let { if (it >= TURN_COMPLETE) checkFrames else capFrames } ?: fallbackFrames
             }
             if (silentRun >= endFrames) return finish(events)
+            if (silentRun == pauseFrames && lastP?.let { it < TURN_COMPLETE } == true) {
+                paused = true
+                events += SegmentEvent.Pause((index + 1) * VAD_FRAME_MS, lastVoiced * VAD_FRAME_MS.toLong())
+            }
         }
         if (body.size >= maxFrames) {
             emit(body.size, events)
@@ -281,6 +297,7 @@ class VadSegmenter(
         emit(lastVoiced, events)
         body.clear()
         speaking = false
+        paused = false
         silentRun = 0
         lastVoiced = 0
     }

@@ -3,13 +3,14 @@ package id.homebase.agent
 import id.homebase.api.util.truncateToCodePoints
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -21,7 +22,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
-const val DEFAULT_CALL_FILLER = "Hang on."
+// what the bot says while a reply is made or when a tool starts (one a turn), and once after a long silence; never twice in a row
+val DEFAULT_CALL_FILLERS = listOf("Hmm...", "Okay...", "Yeah...", "Mm-hmm.", "Right...", "Hmm, let me think.")
+val DEFAULT_CALL_TOOL_FILLERS = listOf("Let me check that.", "One sec, I'll look.", "Let me look that up.", "Checking now.")
+val DEFAULT_CALL_CHECK_INS = listOf("You still there?", "Are you still with me?", "Hello? Still there?")
+const val DEFAULT_CALL_CHECK_IN_SECONDS = 8
+// played softly while the caller pauses mid-thought, like a listener on the phone
+val DEFAULT_CALL_BACKCHANNELS = listOf("Mm-hmm.", "Mhm.", "Yeah.", "Right.", "Okay.")
+const val CALL_BACKCHANNEL_AFTER_SPEECH_MS = 2_500L
+const val CALL_BACKCHANNEL_EVERY_MS = 6_000L
 const val DEFAULT_CALL_MAX_MINUTES = 15
 const val CALL_BRAIN_TIMEOUT_MS = 60_000L
 const val CALL_FILLER_AFTER_MS = 1_500L
@@ -31,6 +40,46 @@ const val CALL_REPLY_CHARS = 300
 private const val CALL_HISTORY_TURNS = 6
 private const val CALL_NOTES_CODEPOINTS = 300
 private const val LOSING_YOU = "I'm losing you."
+
+// callFiller=: unset = the built-in sets, off = none, else the owner's phrases separated by |
+fun parseCallFillers(value: String?): List<String>? = when {
+    value.isNullOrBlank() -> null
+    value.trim().equals("off", ignoreCase = true) -> emptyList()
+    else -> value.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+private const val CANNED_WINDOW = CALL_SAMPLE_RATE / 100
+
+// Cuts the TTS's leading and trailing silence (Pocket TTS pads a short phrase with 0.3 to 0.6 s each side), keeping 20 ms before
+// and 50 ms after the first and last 10 ms window above a tenth of the loudest one.
+fun trimSilence(pcm: ByteArray): ByteArray {
+    val windows = pcm.size / 2 / CANNED_WINDOW
+    if (windows == 0) return pcm
+    val level = DoubleArray(windows) { w ->
+        var sum = 0.0
+        for (i in 0 until CANNED_WINDOW) { val k = 2 * (w * CANNED_WINDOW + i); val v = ((pcm[k].toInt() and 0xff) or (pcm[k + 1].toInt() shl 8)).toShort().toDouble(); sum += v * v }
+        sum
+    }
+    val peak = level.max()
+    if (peak <= 0.0) return pcm
+    val first = level.indexOfFirst { it > peak / 100 } // energy, so a tenth of the RMS
+    val last = level.indexOfLast { it > peak / 100 }
+    val from = (first - 2).coerceAtLeast(0) * CANNED_WINDOW * 2
+    val to = ((last + 6).coerceAtMost(windows) * CANNED_WINDOW * 2).coerceAtMost(pcm.size)
+    return pcm.copyOfRange(from, to)
+}
+
+// half the amplitude, about -6 dB
+fun softer(pcm: ByteArray): ByteArray = ByteArray(pcm.size).also { out ->
+    for (k in 0 until pcm.size - 1 step 2) {
+        val v = ((pcm[k].toInt() and 0xff) or (pcm[k + 1].toInt() shl 8)).toShort() / 2
+        out[k] = (v and 0xff).toByte(); out[k + 1] = ((v shr 8) and 0xff).toByte()
+    }
+}
+
+// a phrase from those ready, not the last one said unless it is the only one
+fun pickPhrase(phrases: List<String>, last: String?, random: Random, ready: (String) -> Boolean = { true }): String? =
+    phrases.filter(ready).let { p -> p.filter { it != last }.ifEmpty { p } }.randomOrNull(random)
 
 enum class CallEnd { GOODBYE, MAX_MINUTES, FAILURES }
 
@@ -131,23 +180,30 @@ class CallTurnLoop(
     private val frames: Flow<ShortArray>,
     private val audio: CallAudioOut,
     private val transcribe: suspend (ByteArray, String) -> String?,
-    // (the call context with history, the caller's new utterance, the reply's text as it is written): a live brain sends the context to a
-    // fresh process, then only utterances
-    private val brain: suspend (String, String, suspend (String) -> Unit) -> BrainOutcome,
+    // (the call context with history, the caller's new utterance, the reply's text as it is written, the name of each tool it starts): a
+    // live brain sends the context to a fresh process, then only utterances
+    private val brain: suspend (String, String, suspend (String) -> Unit, suspend (String) -> Unit) -> BrainOutcome,
     private val speak: suspend (String) -> ByteArray?,
     // a reply's sentences, chunk by chunk as they are synthesized; null = each sentence through speak as one chunk
     speakStream: PcmStream? = null,
     private val command: suspend (OperatorCommand) -> String?,
     private val postNotes: suspend (String) -> Unit,
-    private val summarize: suspend (String) -> BrainOutcome = { brain(it, it) {} },
+    private val summarize: suspend (String) -> BrainOutcome = { brain(it, it, {}, {}) },
     private val hangup: () -> Unit,
-    private val fillerText: String = DEFAULT_CALL_FILLER,
+    private val fillers: List<String> = DEFAULT_CALL_FILLERS,
+    private val toolFillers: List<String> = DEFAULT_CALL_TOOL_FILLERS,
+    private val checkIns: List<String> = DEFAULT_CALL_CHECK_INS,
+    private val checkInMs: Long = DEFAULT_CALL_CHECK_IN_SECONDS * 1_000L,
+    private val backchannels: List<String> = DEFAULT_CALL_BACKCHANNELS,
+    private val random: Random = Random.Default,
     private val maxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
     private val persona: String? = null,
     private val brainTimeoutMs: Long = CALL_BRAIN_TIMEOUT_MS,
     private val fillerAfterMs: Long = CALL_FILLER_AFTER_MS,
     private val tailMs: Long = CALL_TAIL_MS,
     private val log: (String) -> Unit = {},
+    // (is the bot speaking) -> the turn segmenter: silero + smart-turn when the models load
+    private val newSegmenter: (() -> Boolean) -> AudioSegmenter = { callSegmenter(log, agentSpeaking = it) },
 ) {
     private class Turn(val owner: Boolean, val text: String)
 
@@ -155,13 +211,27 @@ class CallTurnLoop(
     private val turns = ArrayList<Turn>()
     private val failures = AtomicInteger()
     @Volatile private var reply: Job? = null
-    @Volatile private var filler: Deferred<ByteArray?>? = null
+    // the canned phrases, synthesized once after the greeting so they play at once
+    private val canned = ConcurrentHashMap<String, ByteArray>()
+    private val soft = ConcurrentHashMap<String, ByteArray>()
+    @Volatile private var backchannel: Job? = null
+    private var lastBackchannel: String? = null
+    private var lastBackchannelAt: Long? = null
+    private var utterancesDone = 0
+    @Volatile private var lastFiller: String? = null
+    @Volatile private var lastCheckIn: String? = null
+    @Volatile private var checkIn: Job? = null
+    private lateinit var call: CoroutineScope
+    private var over: Deferred<CallEnd>? = null
+    private lateinit var segmenter: AudioSegmenter
     private val playing = AtomicInteger()
 
     suspend fun run(greeting: String? = null): CallEnd = coroutineScope {
         val ended = CompletableDeferred<CallEnd>()
+        over = ended
         val utterances = Channel<Utterance>(Channel.UNLIMITED)
-        val segmenter = callSegmenter(log) { playing.get() > 0 }
+        call = this
+        segmenter = newSegmenter { playing.get() > 0 }
         launch {
             delay(maxMinutes * 60_000L)
             log("call reached callMaxMinutes=$maxMinutes")
@@ -171,24 +241,66 @@ class CallTurnLoop(
         launch {
             frames.collect { chunk ->
                 for (event in segmenter.feed(chunk)) when (event) {
-                    is SegmentEvent.Onset -> if (playing.get() > 0) bargeIn()
-                    is SegmentEvent.Done -> { bargeIn(); utterances.trySend(event.utterance) }
+                    is SegmentEvent.Onset -> { stopBackchannel(); if (playing.get() > 0) bargeIn(); armCheckIn() }
+                    is SegmentEvent.Done -> { stopBackchannel(); utterancesDone++; bargeIn(); checkIn?.cancel(); utterances.trySend(event.utterance) }
+                    is SegmentEvent.Pause -> backchannel(event)
+                    SegmentEvent.Resume -> stopBackchannel()
                 }
             }
         }
         launch {
             for (utterance in utterances) heard(utterance, ended)
         }
-        val fillerJob = async(start = CoroutineStart.LAZY) { speakQuietly(fillerText) }
-        filler = fillerJob
+        val warm = launch(start = CoroutineStart.LAZY) {
+            for (phrase in (fillers + toolFillers + checkIns + backchannels).distinct()) speakQuietly(phrase)?.let { pcm ->
+                val trimmed = trimSilence(pcm)
+                if (phrase in backchannels) soft[phrase] = softer(trimmed)
+                if (phrase in fillers || phrase in toolFillers || phrase in checkIns) canned[phrase] = trimmed
+            }
+        }
         reply = launch {
             try {
                 if (greeting != null) say(greeting)
             } finally {
-                fillerJob.start()
+                warm.start()
+                armCheckIn()
             }
         }
         ended.await().also { coroutineContext.cancelChildren() }
+    }
+
+    // One check-in per silence: checkInMs after the bot last finished a turn (or the caller's last onset) with nobody speaking and no
+    // turn in progress. Not re-armed by itself, only by the caller's next onset or turn. Barge-in cuts it; never in the call history.
+    private fun armCheckIn() {
+        checkIn?.cancel()
+        // a turn's cleanup after the call ended (its children are being cancelled) must not start anything new
+        if (checkIns.isEmpty() || over?.isCompleted != false) return
+        checkIn = call.launch {
+            delay(checkInMs)
+            if (segmenter.inSpeech || reply?.isActive == true || playing.get() > 0) return@launch
+            val text = pickPhrase(checkIns, lastCheckIn, random)?.also { lastCheckIn = it } ?: return@launch
+            log("call check-in \"$text\" after ${checkInMs / 1000} s silence")
+            reply = call.launch { canned[text]?.let { play(it) } ?: say(text) }
+        }
+    }
+
+    // A soft "mm-hmm" in a mid-thought pause of a caller who has talked for a while: not in the call's first utterance, at most one every
+    // CALL_BACKCHANNEL_EVERY_MS, never while the bot speaks or works on a reply. It is not the bot speaking (the segmenter and barge-in
+    // ignore it, so the caller's utterance goes on), it never reaches the call history, and the caller speaking again stops it at once.
+    private fun backchannel(pause: SegmentEvent.Pause) {
+        if (backchannels.isEmpty() || utterancesDone == 0 || pause.speechMs < CALL_BACKCHANNEL_AFTER_SPEECH_MS) return
+        if (lastBackchannelAt?.let { pause.atMs - it < CALL_BACKCHANNEL_EVERY_MS } == true || playing.get() > 0 || reply?.isActive == true) return
+        val phrase = pickPhrase(backchannels, lastBackchannel, random) { soft.containsKey(it) } ?: return
+        lastBackchannel = phrase
+        lastBackchannelAt = pause.atMs
+        log("call backchannel \"$phrase\" at ${pause.speechMs} ms into utterance")
+        backchannel = call.launch { audio.play(soft.getValue(phrase)) }
+    }
+
+    private fun stopBackchannel() {
+        val active = backchannel?.takeIf { it.isActive } ?: return
+        active.cancel()
+        audio.flush()
     }
 
     private fun bargeIn() {
@@ -241,7 +353,13 @@ class CallTurnLoop(
         }
     }
 
-    private suspend fun heard(utterance: Utterance, ended: CompletableDeferred<CallEnd>) {
+    private suspend fun heard(utterance: Utterance, ended: CompletableDeferred<CallEnd>) = try {
+        hear(utterance, ended)
+    } finally {
+        armCheckIn()
+    }
+
+    private suspend fun hear(utterance: Utterance, ended: CompletableDeferred<CallEnd>) {
         val endpoint = System.nanoTime()
         val raw = try {
             transcribe(wavBytes(utterance.pcm16k), "utterance.wav")
@@ -295,6 +413,7 @@ class CallTurnLoop(
         var budget = CALL_REPLY_CHARS
         val queued = AtomicInteger()
         val fillerStarted = AtomicBoolean()
+        val fillerTried = AtomicBoolean()
         val played = AtomicInteger()
         val unspoken = AtomicInteger()
         var lastEnd = 0L
@@ -348,19 +467,30 @@ class CallTurnLoop(
                         said += sentence
                     }
                 }
+                // at most one filler a turn, never over the reply: skipped once a sentence is queued, and the reply waits for it to end
+                suspend fun fill(phrases: List<String>, why: String) {
+                    if (queued.get() > 0 || !fillerTried.compareAndSet(false, true)) return
+                    val phrase = pickPhrase(phrases, lastFiller, random) { canned.containsKey(it) } ?: return
+                    voice.withLock {
+                        if (queued.get() > 0) return@withLock
+                        lastFiller = phrase
+                        fillerStarted.set(true)
+                        log("call filler ($why) \"$phrase\" ${elapsedMs(heard)} ms")
+                        play(canned.getValue(phrase))
+                    }
+                }
                 // the filler at 1.5 s, unless a sentence of the reply is already queued or playing
                 val hold = launch {
                     delay(fillerAfterMs)
-                    val pcm = filler?.takeIf { it.isCompleted }?.await() ?: return@launch
-                    voice.withLock { if (queued.get() == 0) { fillerStarted.set(true); play(pcm) } }
+                    fill(fillers, "wait")
                 }
                 outcome = try {
                     withTimeoutOrNull(brainTimeoutMs) {
-                        brain(callPrompt(), text) { delta ->
+                        brain(callPrompt(), text, { delta ->
                             if (raw.isBlank() && delta.isNotBlank()) log("call first text ${elapsedMs(heard)} ms")
                             raw.append(delta)
                             splitter.feed(delta).forEach(::queue)
-                        }
+                        }) { _ -> launch { fill(toolFillers, "tool") } }
                     }
                 } catch (e: CancellationException) {
                     throw e

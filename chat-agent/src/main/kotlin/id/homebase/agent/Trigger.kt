@@ -133,7 +133,11 @@ class AgentConfig(
     val callBrain: String? = null,
     // same contract as operatorBrain, for scheduled jobs (e.g. a different --effort); null = operatorBrain
     val scheduleBrain: String? = null,
-    val callFiller: String = DEFAULT_CALL_FILLER,
+    // callFiller=: null = the built-in sets, empty = off, else the owner's phrases
+    val callFillers: List<String>? = null,
+    val callCheckIn: Boolean = true,
+    val callBackchannel: Boolean = true,
+    val callCheckInSeconds: Int = DEFAULT_CALL_CHECK_IN_SECONDS,
     val callMaxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
     val callConverse: Boolean = true,
     // publishChannels=x:<buffer channel id>,linkedin:<id>: where the publish gate lets an approved post's channels go
@@ -282,6 +286,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
     val callsOn = callsMode == "on" && tts != null && parseTransport(str("transport")) != Transport.POLL
     val converseMode = str("callConverse")?.lowercase()
     val callMinutes = int("callMaxMinutes", DEFAULT_CALL_MAX_MINUTES).coerceIn(1, MAX_CALL_MINUTES)
+    val checkInMode = str("callCheckIn")?.lowercase()
+    val backchannelMode = str("callBackchannel")?.lowercase()
+    val checkInSeconds = int("callCheckInSeconds", DEFAULT_CALL_CHECK_IN_SECONDS).coerceIn(3, 120)
     val callTtsUrl = parseCallTranscribeUrl(str("callTtsUrl"))
     val speechTokenFile = path("speechToken")
     val speechToken = speechTokenFile?.let { runCatching { SpeechToken.read(File(it)) }.getOrNull() }
@@ -387,7 +394,10 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         speechToken = speechToken.takeIf { callsOn },
         callBrain = str("callBrain"),
         scheduleBrain = str("scheduleBrain"),
-        callFiller = str("callFiller") ?: DEFAULT_CALL_FILLER,
+        callFillers = parseCallFillers(str("callFiller")),
+        callCheckIn = checkInMode != "off",
+        callBackchannel = backchannelMode != "off",
+        callCheckInSeconds = checkInSeconds,
         callMaxMinutes = callMinutes,
         callConverse = converseMode != "off",
         publishChannels = list("publishChannels").orEmpty().mapNotNull { e -> e.split(':', '=', limit = 2).takeIf { it.size == 2 }?.let { (k, v) -> normalizeChannel(k) to v.trim() } }.filter { Regex("[0-9a-f]{24}").matches(it.second) }.toMap(),
@@ -398,6 +408,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             "WARNING: calls=on needs tts= to synthesize the message before dialing, calls stay off".takeIf { callsMode == "on" && tts == null },
             "WARNING: calls=on needs a websocket, so transport=poll keeps calls off".takeIf { callsMode == "on" && parseTransport(str("transport")) == Transport.POLL },
             "WARNING: invalid callConverse '${str("callConverse")}', using on (on or off)".takeIf { converseMode != null && converseMode !in setOf("on", "off") },
+            "WARNING: invalid callCheckIn '${str("callCheckIn")}', using on (on or off)".takeIf { checkInMode != null && checkInMode !in setOf("on", "off") },
+            "WARNING: invalid callBackchannel '${str("callBackchannel")}', using on (on or off)".takeIf { backchannelMode != null && backchannelMode !in setOf("on", "off") },
+            "WARNING: callCheckInSeconds=${values["callCheckInSeconds"]} is not in 3..120, using $checkInSeconds".takeIf { values.containsKey("callCheckInSeconds") && int("callCheckInSeconds", -1) !in 3..120 },
             "WARNING: callMaxMinutes=${values["callMaxMinutes"]} is not in 1..$MAX_CALL_MINUTES, using $callMinutes".takeIf { values.containsKey("callMaxMinutes") && int("callMaxMinutes", -1) !in 1..MAX_CALL_MINUTES },
             "WARNING: callTts is set but calls are off, ignored".takeIf { str("callTts") != null && !callsOn },
             "WARNING: callTranscribe is set but calls are off, ignored".takeIf { str("callTranscribe") != null && !callsOn },

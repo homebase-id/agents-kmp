@@ -1,5 +1,6 @@
 package id.homebase.agent
 
+import id.homebase.api.serialization.OdinSystemSerializer
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -11,11 +12,82 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 // a cancelled turn's result (the interrupt makes it come at once) is waited for this long before the process is replaced
 const val LIVE_DRAIN_MS = 5_000L
 // stream_event lines carry the reply's text deltas as they are written (needs --print and --output-format stream-json)
 const val PARTIAL_MESSAGES_FLAG = "--include-partial-messages"
+
+// What a stream_event line of the call's own turn (not a subagent's) says about the reply before its text
+sealed interface StreamMark {
+    data object Message : StreamMark
+    data object Thinking : StreamMark
+    class Tool(val name: String) : StreamMark
+    data object Stop : StreamMark
+    data object Other : StreamMark
+}
+
+fun streamMark(line: String): StreamMark? {
+    if (!line.contains("\"stream_event\"")) return null
+    val o = runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null
+    if (o["type"]?.jsonPrimitive?.contentOrNull != "stream_event") return null
+    if (o["parent_tool_use_id"]?.let { it is JsonPrimitive && it.contentOrNull != null } == true) return null
+    val event = o["event"] as? JsonObject ?: return null
+    fun JsonObject?.str(key: String) = this?.get(key)?.let { it as? JsonPrimitive }?.contentOrNull
+    return when (event.str("type")) {
+        "message_start" -> StreamMark.Message
+        "content_block_stop" -> StreamMark.Stop
+        "content_block_start" -> {
+            val block = event["content_block"] as? JsonObject
+            when (block.str("type")) {
+                "thinking", "redacted_thinking" -> StreamMark.Thinking
+                "tool_use", "server_tool_use" -> StreamMark.Tool(block.str("name") ?: "?")
+                else -> StreamMark.Other
+            }
+        }
+        else -> StreamMark.Other
+    }
+}
+
+// Times what a turn spent before its first text: thinking blocks (start to stop), each tool (its block start to the next message, so
+// it covers writing the input and running it) and the first stream event, all counted from when the turn was sent.
+class PreText(private val sent: Long) {
+    private var first = -1L
+    private var thinkingFrom = -1L
+    private var thinkingNs = 0L
+    private val open = ArrayList<Pair<String, Long>>()
+    private val tools = ArrayList<String>()
+
+    fun mark(mark: StreamMark, at: Long) {
+        if (first < 0) first = at
+        when (mark) {
+            StreamMark.Thinking -> thinkingFrom = at
+            StreamMark.Stop -> if (thinkingFrom >= 0) { thinkingNs += at - thinkingFrom; thinkingFrom = -1 }
+            is StreamMark.Tool -> open += mark.name to at
+            StreamMark.Message -> closeTools(at)
+            StreamMark.Other -> Unit
+        }
+    }
+
+    fun line(at: Long): String {
+        closeTools(at)
+        if (thinkingFrom >= 0) { thinkingNs += at - thinkingFrom; thinkingFrom = -1 }
+        val firstMs = if (first < 0) "none" else "${ms(first - sent)} ms"
+        return "call pre-text: thinking ${ms(thinkingNs)} ms, tools [${tools.joinToString(", ")}], first event $firstMs"
+    }
+
+    private fun closeTools(at: Long) {
+        open.forEach { (name, from) -> tools += "$name ${ms(at - from)} ms" }
+        open.clear()
+    }
+
+    private fun ms(ns: Long) = ns / 1_000_000
+}
 
 // One Claude Code process for a whole live call: stdin stays open and each turn is one stream-json user message, answered by one
 // result event. Saves the CLI's startup (seconds) on every turn. The first message carries the call context, later ones only what
@@ -34,6 +106,7 @@ class LiveBrain(
     private sealed interface Out {
         class Text(val turn: Int, val text: String) : Out
         class Result(val turn: Int, val line: String) : Out
+        class Mark(val turn: Int, val mark: StreamMark, val at: Long) : Out
         data object Exited : Out
     }
 
@@ -79,6 +152,7 @@ class LiveBrain(
                         proc.out.trySend(Out.Result(turn, line))
                         proc.seen.update { Seen(it.results + 1, it.exited) }
                     } else {
+                        streamMark(line)?.let { proc.out.trySend(Out.Mark(turn, it, System.nanoTime())) }
                         streamTextDelta(line)?.let { proc.out.trySend(Out.Text(turn, it)) }
                     }
                 }
@@ -89,18 +163,28 @@ class LiveBrain(
     }
 
     // prompt = the call context with the history (a new process); said = the caller's new utterance (a running one). onText gets the
-    // reply as Claude writes it (--include-partial-messages; nothing when the CLI sends no partials), the outcome comes with the result.
-    suspend fun ask(prompt: String, said: String, onText: suspend (String) -> Unit = {}): BrainOutcome {
+    // reply as Claude writes it (--include-partial-messages; nothing when the CLI sends no partials), onTool the name of each tool the
+    // turn starts, the outcome comes with the result. What came before the first text is logged once (call pre-text: ...).
+    suspend fun ask(prompt: String, said: String, onText: suspend (String) -> Unit = {}, onTool: suspend (String) -> Unit = {}): BrainOutcome {
         val began = System.nanoTime()
         val proc = ready() ?: return BrainOutcome.Failed(if (closed) "call ended" else "brain process exited")
         val line = streamJsonInput(if (proc.sent == 0) prompt else said, emptyList())
         val expected = ++proc.sent
         try {
             if (!proc.write(line)) return BrainOutcome.Failed("brain stdin closed").also { stop(proc) }
+            var preText: PreText? = PreText(System.nanoTime())
             // an earlier turn's late text and result (cancelled by barge-in) are still queued: skipped by turn number
             for (event in proc.out) when (event) {
-                is Out.Text -> if (event.turn == expected) onText(event.text)
+                is Out.Mark -> if (event.turn == expected) {
+                    preText?.mark(event.mark, event.at)
+                    (event.mark as? StreamMark.Tool)?.let { onTool(it.name) }
+                }
+                is Out.Text -> if (event.turn == expected) {
+                    if (event.text.isNotBlank()) preText?.let { log(it.line(System.nanoTime())); preText = null }
+                    onText(event.text)
+                }
                 is Out.Result -> if (event.turn == expected) {
+                    preText?.let { log(it.line(System.nanoTime()) + ", no streamed text") }
                     return parseStreamResult(event.line).also { log("call brain ${(System.nanoTime() - began) / 1_000_000} ms") }
                 }
                 Out.Exited -> break

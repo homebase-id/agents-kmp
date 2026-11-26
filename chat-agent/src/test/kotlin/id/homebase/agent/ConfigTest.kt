@@ -53,6 +53,11 @@ class ConfigTest {
     fun callBrainIsOptional() {
         assertNull(parseConfig("", owner).callBrain)
         assertEquals("claude -p --model sonnet", parseConfig("callBrain=claude -p --model sonnet", owner).callBrain)
+        parseConfig("", owner).let { assertEquals(null, it.callFillers); assertTrue(it.callCheckIn); assertEquals(8, it.callCheckInSeconds); assertTrue(it.callBackchannel) }
+        parseConfig("callFiller=off\ncallCheckIn=off\ncallCheckInSeconds=15\ncallBackchannel=off", owner).let {
+            assertEquals(emptyList(), it.callFillers); assertFalse(it.callCheckIn); assertEquals(15, it.callCheckInSeconds); assertFalse(it.callBackchannel)
+        }
+        assertEquals(listOf("Hang on.", "Mm, one sec."), parseConfig("callFiller=Hang on. | Mm, one sec.", owner).callFillers)
     }
 
     @Test

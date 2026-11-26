@@ -153,7 +153,10 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | speechToken | path of a file holding the speech server's bearer token (`~` expands), read once at start and trimmed; sent as `Authorization: Bearer` to `callTtsUrl` and `callTranscribe`. Never logged. A missing or empty file warns and requests go without it | none |
 | scheduleBrain | command for scheduled jobs, same contract as `operatorBrain`; use it to run them at a different `--effort` or model. Default: `operatorBrain` | `operatorBrain` |
 | callBrain | command for live call turns and the call notes, same contract as `operatorBrain` (`{mcp}`, `{session}`); use it to run a faster model on calls than for jobs. Default: `operatorBrain` | `operatorBrain` |
-| callFiller | text played once while a reply is being made (synthesized once at call start, kept in memory only) | `Hang on.` |
+| callFiller | what the bot says while a reply is being made: unset = the built-in sets (see Call loop), `off` = nothing, else your own phrases separated by `\|` (used for the wait and the tool phrases alike; one phrase may repeat) | built-in |
+| callCheckIn | `on` or `off`: one short "You still there?" style check-in after a long silence | on |
+| callCheckInSeconds | silence before the check-in (3 to 120) | 8 |
+| callBackchannel | `on` or `off`: a soft "mm-hmm" while the owner pauses mid-thought | on |
 | callMaxMinutes | a call is ended after this long (1 to 120) | 15 |
 | callConverse | `on` or `off`: after an urgent escalation call plays its message, keep listening and answering until the call ends | on |
 | ownerCallAfter | how long an urgent notice may go unanswered before the bot places a call, e.g. `10m` | 10m |
@@ -408,8 +411,22 @@ deleted) when that is unset or down; each logs `call transcribed N chars in M ms
   under 12 characters merge with the next; the first piece of a reply is also cut at a clause end, a , ; : or em/en dash followed
   by a space, once it has 20 characters, so speech starts before the first sentence is done; never inside 1,000 or 3:30), each sentence goes to `callTtsUrl=` or `callTts=` (the next one is synthesized while this one plays, one
   waiting at most) and is played in order, from its first streamed chunk. A CLI that sends no partials still gets its whole result spoken sentence by sentence.
-  Markdown is stripped per sentence, `PASS`/`NO_REPLY` are never spoken, and sentences past 300 characters a turn are dropped. If no
-  sentence is queued after 1.5 s the `callFiller` is played once;
+  Markdown is stripped per sentence, `PASS`/`NO_REPLY` are never spoken, and sentences past 300 characters a turn are dropped;
+- fillers: at most one per turn, never the same twice in a row, from `Hmm...`, `Okay...`, `Yeah...`, `Mm-hmm.`, `Right...`,
+  `Hmm, let me think.` when no sentence is queued 1.5 s after the transcript, or from `Let me check that.`, `One sec, I'll look.`,
+  `Let me look that up.`, `Checking now.` as soon as the brain starts a tool and nothing has been said yet. A filler never overlaps the
+  reply: it is skipped once the first sentence is queued, and a sentence that is ready while it plays waits for it to end. Barge-in
+  cuts it like any reply audio. Logged as `call filler (wait|tool) "<phrase>" N ms`;
+- check-in: `callCheckInSeconds` (8) after the bot last finished a turn, or the owner's last onset, with nobody speaking and no turn
+  in progress, the bot says one of `You still there?`, `Are you still with me?`, `Hello? Still there?`, once per silence (only the
+  owner's next speech re-arms it; there is no automatic hang-up). Not part of the call history; logged as `call check-in "<phrase>"`;
+- backchannel (needs the turn models): when the owner pauses 400 ms and smart-turn scores the turn as not complete (p < 0.5), after
+  at least 2.5 s of speech in that utterance, the bot plays one of `Mm-hmm.`, `Mhm.`, `Yeah.`, `Right.`, `Okay.` at half amplitude
+  (about -6 dB). Not in the call's first utterance, at most one every 6 s, never the same twice in a row, never while the bot speaks
+  or works on a reply. It does not count as the bot speaking (no barge-in rule, the owner's utterance goes on unsplit), is not in the
+  call history, and stops the moment the owner speaks again. Logged as `call backchannel "<phrase>" at N ms into utterance`;
+- all those phrases are synthesized once after the greeting (kept in memory, the TTS's 0.3 to 0.6 s of padding trimmed) so they
+  play at once;
 - `GOODBYE` anywhere in the reply (even split across deltas) is spoken, then the bot hangs up. The owner talking while the bot speaks,
   including the gaps between sentences, cuts the bot off (barge-in): playback is flushed, the queued sentences dropped and the brain turn
   interrupted; the call history keeps only the sentences actually played.
@@ -423,7 +440,11 @@ Latency per turn is segment end (about 0.3 s for a finished sentence, up to 1.6 
 11.5 s a turn before the call brain kept one process, and 19.5 s of silence with one process but the whole 231-character reply
 synthesized before playing (brain 3.4 s, `callTts` 14.1 s). Each turn logs `call heard ... transcribed in N ms`, `call first text N ms`,
 `call first sentence cut N ms`, `call first sentence N ms` (first audio queued), `call tts <chars> chars first audio N ms total N ms` per sentence,
-`call sentence gap N ms` and `call brain N ms` (to the result), each counted from the transcript. Measured on the G14 (load average 13 to 15, so
+`call sentence gap N ms` and `call brain N ms` (to the result), each counted from the transcript. `call pre-text: thinking N ms, tools
+[<name> N ms, ...], first event N ms` says where the time before the first text went, counted from when the turn was sent to the
+brain: thinking blocks (start to stop), each tool (its block start to the next message, so writing the input and running it) and the
+first stream event; `, no streamed text` when the reply came only with the result. A turn with `first text` above 3 s and its whole
+reply right after shows here as thinking (extended thinking on the call model) or a tool call. Measured on the G14 (load average 13 to 15, so
 pessimistic):
 
 | piece | measured | note |

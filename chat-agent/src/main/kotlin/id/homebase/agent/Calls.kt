@@ -452,7 +452,10 @@ class AgentCalls(
             peer = peer.toString(), nickname = config.nickname, frames = remote.frames, audio = player,
             transcribe = h.transcribe, brain = brain::ask, speak = callSynth, speakStream = callStream, command = { h.command(peer, it) },
             postNotes = { h.notes(peer, it) }, summarize = { h.summarize(peer, it) }, hangup = service::hangup,
-            fillerText = config.callFiller, maxMinutes = config.callMaxMinutes, persona = config.persona, log = log,
+            fillers = config.callFillers ?: DEFAULT_CALL_FILLERS, toolFillers = config.callFillers ?: DEFAULT_CALL_TOOL_FILLERS,
+            checkIns = if (config.callCheckIn) DEFAULT_CALL_CHECK_INS else emptyList(), checkInMs = config.callCheckInSeconds * 1_000L,
+            backchannels = if (config.callBackchannel) DEFAULT_CALL_BACKCHANNELS else emptyList(),
+            maxMinutes = config.callMaxMinutes, persona = config.persona, log = log,
         )
         var end: Any = "remote hangup or cancelled"
         try {

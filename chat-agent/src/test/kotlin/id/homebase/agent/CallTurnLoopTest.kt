@@ -49,6 +49,7 @@ import kotlinx.coroutines.withTimeout
 @OptIn(ExperimentalCoroutinesApi::class)
 class CallTurnLoopTest {
     private val owner = "samwise.gamgee.demo.rocks"
+    private val canned = DEFAULT_CALL_FILLERS + DEFAULT_CALL_TOOL_FILLERS + DEFAULT_CALL_CHECK_INS + DEFAULT_CALL_BACKCHANNELS
 
     private fun tonePcm(ms: Int, rate: Int = CALL_SAMPLE_RATE, amplitude: Double = 0.5): ByteArray {
         val samples = rate * ms / 1000
@@ -87,10 +88,17 @@ class CallTurnLoopTest {
         val maxMinutes: Int = 15,
         val brainTimeoutMs: Long = CALL_BRAIN_TIMEOUT_MS,
         val stream: PcmStream? = null,
+        val fillers: List<String> = DEFAULT_CALL_FILLERS,
+        val checkIns: List<String> = DEFAULT_CALL_CHECK_INS,
+        val backchannels: List<String> = DEFAULT_CALL_BACKCHANNELS,
+        // silero + smart-turn stand-ins: energy for speech, turnP for the turn score
+        val vad: Boolean = false,
     ) {
+        @Volatile var turnP = 0.9f
         val frames = Channel<ShortArray>(Channel.UNLIMITED)
         val transcripts = ArrayDeque<String?>()
-        val brainReplies = ArrayDeque<suspend (suspend (String) -> Unit) -> BrainOutcome>()
+        val brainReplies = ArrayDeque<suspend (suspend (String) -> Unit, suspend (String) -> Unit) -> BrainOutcome>()
+        val logs = CopyOnWriteArrayList<String>()
         val prompts = CopyOnWriteArrayList<String>()
         val spoken = CopyOnWriteArrayList<String>()
         val commands = CopyOnWriteArrayList<OperatorCommand>()
@@ -100,18 +108,21 @@ class CallTurnLoopTest {
         var speakResult: ByteArray? = ByteArray(960 * 50)
 
         fun say(text: String?) = transcripts.addLast(text)
-        fun brain(text: String) = brainReplies.addLast { BrainOutcome.Output(text) }
-        fun brainWith(block: suspend (suspend (String) -> Unit) -> BrainOutcome) = brainReplies.addLast(block)
+        fun brain(text: String) = brainReplies.addLast { _, _ -> BrainOutcome.Output(text) }
+        fun brainWith(block: suspend (suspend (String) -> Unit) -> BrainOutcome) = brainReplies.addLast { s, _ -> block(s) }
+        fun brainWithTools(block: suspend (suspend (String) -> Unit, suspend (String) -> Unit) -> BrainOutcome) = brainReplies.addLast(block)
 
         fun loop() = CallTurnLoop(
             peer = owner, nickname = "agent", frames = frames.receiveAsFlow(), audio = audio,
             transcribe = { _, _ -> transcripts.removeFirstOrNull() },
-            brain = { prompt, _, stream -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke(stream) ?: BrainOutcome.Output("ok") },
+            brain = { prompt, _, stream, tool -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke(stream, tool) ?: BrainOutcome.Output("ok") },
             speak = { text -> spoken += text; speakResult }, speakStream = stream,
             command = { commands += it; commandReply },
             postNotes = { notes += it },
             hangup = { hangups.incrementAndGet() },
-            maxMinutes = maxMinutes, brainTimeoutMs = brainTimeoutMs, tailMs = 0,
+            fillers = fillers, toolFillers = if (fillers.isEmpty()) emptyList() else DEFAULT_CALL_TOOL_FILLERS, checkIns = checkIns,
+            backchannels = backchannels, random = kotlin.random.Random(7), maxMinutes = maxMinutes, brainTimeoutMs = brainTimeoutMs, tailMs = 0, log = { logs += it },
+            newSegmenter = if (vad) { speaking -> VadSegmenter({ f -> if (f.map { it * it }.average() > 0.0025) 0.9f else 0.05f }, { turnP }, speaking, { logs += it }) } else { speaking -> callSegmenter({ logs += it }, agentSpeaking = speaking) },
         )
 
         fun silence(ms: Int) { repeat(ms / 10) { frames.trySend(ShortArray(480)) } }
@@ -128,7 +139,7 @@ class CallTurnLoopTest {
         val run = start(rig)
         rig.utterance()
         runCurrent()
-        assertEquals(listOf("It is noon."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        assertEquals(listOf("It is noon."), rig.spoken.filter { it !in canned })
         assertEquals(listOf(960 * 50), rig.audio.played)
         val prompt = rig.prompts.single()
         assertTrue("live voice call with $owner" in prompt && "one or two short sentences per turn" in prompt && "No lists, no markdown" in prompt && "Say GOODBYE to end the call" in prompt)
@@ -157,7 +168,7 @@ class CallTurnLoopTest {
         runCurrent()
         assertEquals(CallEnd.GOODBYE, run.await())
         assertEquals(1, rig.hangups.get())
-        assertEquals(listOf(960 * 50), rig.audio.played)
+        assertEquals(listOf(960 * 50), rig.audio.played, "${rig.logs}")
         assertTrue(rig.spoken.any { "GOODBYE" in it })
     }
 
@@ -310,7 +321,286 @@ class CallTurnLoopTest {
         assertEquals(1, rig.audio.played.size)
         advanceTimeBy(4_000)
         assertEquals(2, rig.audio.played.size)
-        assertEquals(1, rig.spoken.count { it == DEFAULT_CALL_FILLER })
+        assertEquals(1, rig.logs.count { it.startsWith("call filler (wait)") })
+        run.cancel()
+    }
+
+    private fun fillersSaid(rig: Rig) = rig.logs.filter { it.startsWith("call filler") }.map { it.substringAfter('"').substringBefore('"') }
+
+    @Test
+    fun fillersVaryAndNeverRepeatBackToBackAndComeOncePerTurn() = runTest {
+        val rig = Rig(checkIns = emptyList())
+        repeat(8) { rig.say("question $it"); rig.brainWith { delay(4_000); BrainOutcome.Output("Here you go.") } }
+        val run = start(rig)
+        repeat(8) { rig.utterance(); runCurrent(); advanceTimeBy(5_000) }
+        val said = fillersSaid(rig)
+        assertEquals(8, said.size)
+        assertTrue(said.all { it in DEFAULT_CALL_FILLERS })
+        assertTrue(said.zipWithNext().none { (a, b) -> a == b }, "$said")
+        assertTrue(said.toSet().size > 1)
+        assertEquals(16, rig.audio.played.size)
+        run.cancel()
+    }
+
+    @Test
+    fun theOwnersFillerListIsUsedAndASinglePhraseMayRepeat() {
+        assertEquals(null, parseCallFillers(null))
+        assertEquals(emptyList(), parseCallFillers(" OFF "))
+        assertEquals(listOf("Hang on.", "One moment."), parseCallFillers("Hang on. | One moment.|"))
+        val random = kotlin.random.Random(1)
+        assertEquals("Hang on.", pickPhrase(listOf("Hang on."), "Hang on.", random))
+        repeat(20) { assertEquals("b", pickPhrase(listOf("a", "b"), "a", random)) }
+        assertEquals(null, pickPhrase(listOf("a", "b"), null, random) { false })
+    }
+
+    @Test
+    fun aToolStartSaysACheckPhraseAndNoSecondFillerFollows() = runTest {
+        val rig = Rig(checkIns = emptyList())
+        rig.say("what is on my calendar")
+        rig.brainWithTools { s, tool -> delay(300); tool("mcp__chat__read"); delay(4_000); s("You have two meetings."); BrainOutcome.Output("x") }
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(500)
+        assertEquals(1, rig.audio.played.size)
+        assertTrue(fillersSaid(rig).single() in DEFAULT_CALL_TOOL_FILLERS)
+        advanceTimeBy(5_000)
+        assertEquals(2, rig.audio.played.size)
+        assertEquals(1, fillersSaid(rig).size)
+        run.cancel()
+    }
+
+    @Test
+    fun aToolStartAfterTheReplyBeganSaysNothing() = runTest {
+        val rig = Rig(checkIns = emptyList())
+        rig.say("check it")
+        rig.brainWithTools { s, tool -> s("Sure, I will look at the calendar now. "); delay(100); tool("Read"); delay(3_000); BrainOutcome.Output("x") }
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(5_000)
+        assertEquals(1, rig.audio.played.size)
+        assertTrue(fillersSaid(rig).isEmpty())
+        run.cancel()
+    }
+
+    @Test
+    fun theReplyWaitsForTheFillerToFinish() = runTest {
+        val rig = Rig(checkIns = emptyList())
+        rig.audio.playMs = 1_000
+        rig.say("slow one"); rig.brainWith { s -> delay(1_700); s("The answer is forty two."); BrainOutcome.Output("x") }
+        val run = start(rig)
+        rig.utterance()
+        // the first sentence is ready at 1.7 s, while the filler (1.5 s to 2.5 s) plays: it waits
+        advanceTimeBy(CALL_FILLER_AFTER_MS + 300)
+        assertEquals(0, rig.audio.played.size)
+        assertTrue(rig.logs.any { it.startsWith("call first sentence cut") })
+        assertTrue(rig.logs.none { it.startsWith("call first sentence ") && !it.startsWith("call first sentence cut") }, "${rig.logs}")
+        advanceTimeBy(800)
+        assertEquals(1, rig.audio.played.size)
+        advanceTimeBy(1_100)
+        assertEquals(2, rig.audio.played.size)
+        assertEquals(0, rig.audio.cancelled.get())
+        run.cancel()
+    }
+
+    @Test
+    fun aBargeInCutsTheFiller() = runTest {
+        val rig = Rig(checkIns = emptyList())
+        rig.audio.playMs = 3_000
+        rig.say("slow one"); rig.brainWith { delay(20_000); BrainOutcome.Output("Too late.") }
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(CALL_FILLER_AFTER_MS + 500)
+        assertEquals(1, fillersSaid(rig).size)
+        rig.voice(800)
+        runCurrent()
+        assertEquals(1, rig.audio.cancelled.get())
+        assertTrue(rig.audio.flushes.get() >= 1)
+        assertTrue(rig.audio.played.isEmpty())
+        run.cancel()
+    }
+
+    @Test
+    fun fillersOffSaysNothingWhileWaiting() = runTest {
+        val rig = Rig(fillers = emptyList(), checkIns = emptyList())
+        rig.say("slow one")
+        rig.brainWithTools { s, tool -> tool("Read"); delay(4_000); s("Done."); BrainOutcome.Output("x") }
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(6_000)
+        assertEquals(1, rig.audio.played.size)
+        assertTrue(fillersSaid(rig).isEmpty())
+        assertTrue(rig.spoken.none { it in DEFAULT_CALL_TOOL_FILLERS || it == "Hmm, let me think." })
+        run.cancel()
+    }
+
+    private fun checkInsSaid(rig: Rig) = rig.logs.count { it.startsWith("call check-in") }
+
+    @Test
+    fun aCheckInComesOnceAfterALongSilenceAndAgainOnlyAfterTheCallerSpeaks() = runTest {
+        val rig = Rig()
+        rig.say("hi"); rig.brain("Hello there.")
+        val run = start(rig)
+        advanceTimeBy(DEFAULT_CALL_CHECK_IN_SECONDS * 1_000L - 500)
+        assertEquals(0, checkInsSaid(rig))
+        advanceTimeBy(1_000)
+        assertEquals(1, checkInsSaid(rig))
+        assertEquals(1, rig.audio.played.size)
+        advanceTimeBy(60_000)
+        assertEquals(1, checkInsSaid(rig))
+        rig.utterance()
+        runCurrent()
+        assertEquals(2, rig.audio.played.size)
+        advanceTimeBy(DEFAULT_CALL_CHECK_IN_SECONDS * 1_000L + 500)
+        assertEquals(2, checkInsSaid(rig))
+        assertEquals(3, rig.audio.played.size)
+        // a check-in is not a model turn
+        rig.say("again"); rig.brain("Yes.")
+        rig.utterance()
+        runCurrent()
+        assertTrue(rig.prompts.none { p -> DEFAULT_CALL_CHECK_INS.any { it in p } })
+        run.cancel()
+    }
+
+    @Test
+    fun noCheckInWhileTheCallerIsMidUtteranceOrTheBotIsSpeaking() = runTest {
+        val rig = Rig()
+        rig.audio.playMs = 12_000
+        rig.say("tell me everything"); rig.brain("Here is the long story.")
+        val run = start(rig)
+        rig.silence(300)
+        rig.voice(1_000)
+        runCurrent()
+        // speech without its end yet: the clock passes but nobody is cut in on
+        advanceTimeBy(DEFAULT_CALL_CHECK_IN_SECONDS * 1_000L + 2_000)
+        assertEquals(0, checkInsSaid(rig))
+        rig.silence(900)
+        runCurrent()
+        // the reply plays for 12 s, longer than the check-in delay
+        advanceTimeBy(11_000)
+        assertEquals(0, checkInsSaid(rig))
+        advanceTimeBy(1_500)
+        assertEquals(1, rig.audio.played.size)
+        advanceTimeBy(DEFAULT_CALL_CHECK_IN_SECONDS * 1_000L - 1_000)
+        assertEquals(0, checkInsSaid(rig))
+        advanceTimeBy(2_000)
+        assertEquals(1, checkInsSaid(rig))
+        run.cancel()
+    }
+
+    private fun backchannelsSaid(rig: Rig) = rig.logs.filter { it.startsWith("call backchannel") }.map { it.substringAfter('"').substringBefore('"') }
+
+    // a first exchange, so the next utterance is not the call's first; then mid-thought pauses come from turnP < 0.5
+    private fun TestScope.vadRig(backchannels: List<String> = DEFAULT_CALL_BACKCHANNELS): Pair<Rig, Deferred<CallEnd>> {
+        val rig = Rig(checkIns = emptyList(), backchannels = backchannels, vad = true)
+        rig.say("hi"); rig.brain("Hello there.")
+        val run = start(rig)
+        rig.utterance()
+        runCurrent()
+        assertEquals(1, rig.audio.played.size, "${rig.logs}")
+        rig.turnP = 0.1f
+        return rig to run
+    }
+
+    @Test
+    fun aMidThoughtPauseGetsASoftBackchannelThatDoesNotSplitTheUtterance() = runTest {
+        val (rig, run) = vadRig()
+        rig.say("and then the second part")
+        rig.voice(3_000); rig.silence(500)
+        runCurrent()
+        assertEquals(1, backchannelsSaid(rig).size, "${rig.logs}")
+        assertTrue(backchannelsSaid(rig).single() in DEFAULT_CALL_BACKCHANNELS)
+        assertTrue(rig.logs.single { it.startsWith("call backchannel") }.matches(Regex("call backchannel \".+\" at \\d+ ms into utterance")))
+        assertEquals(2, rig.audio.played.size)
+        // the caller goes on: same utterance, no barge-in, one transcript
+        rig.voice(1_000); rig.turnP = 0.9f; rig.silence(900)
+        runCurrent()
+        assertEquals(2, rig.logs.count { it.startsWith("call heard") })
+        assertTrue(rig.logs.none { it.startsWith("call barge-in") })
+        assertTrue(rig.prompts.none { p -> DEFAULT_CALL_BACKCHANNELS.any { "You: $it" in p } })
+        run.cancel()
+    }
+
+    @Test
+    fun noBackchannelOnACompleteTurnAShortOneOrTheFirstUtterance() = runTest {
+        val rig = Rig(checkIns = emptyList(), vad = true).also { it.turnP = 0.1f }
+        rig.say("a long first thing"); rig.brain("Okay then.")
+        val run = start(rig)
+        // the call's first utterance pauses mid-thought: no backchannel
+        rig.silence(300); rig.voice(3_000); rig.silence(500); rig.voice(500); rig.silence(2_000)
+        runCurrent()
+        assertTrue(backchannelsSaid(rig).isEmpty())
+        // complete turn
+        rig.turnP = 0.9f
+        rig.say("done"); rig.brain("Good.")
+        rig.voice(3_000); rig.silence(900)
+        runCurrent()
+        // too short so far
+        rig.turnP = 0.1f
+        rig.say("short"); rig.brain("Sure.")
+        rig.voice(1_000); rig.silence(2_000)
+        runCurrent()
+        assertTrue(backchannelsSaid(rig).isEmpty(), "${rig.logs}")
+        assertEquals(3, rig.logs.count { it.startsWith("call heard") })
+        run.cancel()
+    }
+
+    @Test
+    fun backchannelsAreRateLimitedAndNeverTheSameTwiceInARow() = runTest {
+        val (rig, run) = vadRig()
+        rig.voice(3_000); rig.silence(500)
+        rig.voice(1_000); rig.silence(500) // 1.5 s later: too soon
+        rig.voice(5_000); rig.silence(500) // over 6 s after the first
+        rig.voice(6_000); rig.silence(500)
+        runCurrent()
+        val said = backchannelsSaid(rig)
+        assertEquals(3, said.size, "${rig.logs}")
+        assertTrue(said.zipWithNext().none { (a, b) -> a == b })
+        run.cancel()
+    }
+
+    @Test
+    fun theCallerResumingStopsTheBackchannelAtOnce() = runTest {
+        val (rig, run) = vadRig()
+        rig.audio.playMs = 1_000
+        rig.voice(3_000); rig.silence(500)
+        runCurrent()
+        assertEquals(1, backchannelsSaid(rig).size)
+        rig.voice(300)
+        runCurrent()
+        assertEquals(1, rig.audio.cancelled.get())
+        assertTrue(rig.audio.flushes.get() >= 1)
+        assertTrue(rig.logs.none { it.startsWith("call barge-in") })
+        run.cancel()
+    }
+
+    @Test
+    fun backchannelOffSaysNothing() = runTest {
+        val (rig, run) = vadRig(backchannels = emptyList())
+        rig.voice(3_000); rig.silence(500)
+        runCurrent()
+        assertTrue(backchannelsSaid(rig).isEmpty())
+        assertEquals(1, rig.audio.played.size)
+        run.cancel()
+    }
+
+    @Test
+    fun cannedPhrasesLoseTheirPaddingAndBackchannelsPlaySofter() {
+        val pcm = ByteArray(48_000) + tonePcm(200) + ByteArray(48_000)
+        val trimmed = trimSilence(pcm)
+        assertTrue(trimmed.size in tonePcm(200).size..tonePcm(280).size, "${trimmed.size}")
+        assertEquals(pcm.size, trimSilence(ByteArray(pcm.size)).size)
+        val loud = shorts(tonePcm(50)).maxOf { it.toInt() }
+        val quiet = shorts(softer(tonePcm(50))).maxOf { it.toInt() }
+        assertTrue(kotlin.math.abs(loud / 2 - quiet) <= 1, "$loud $quiet")
+    }
+
+    @Test
+    fun checkInOffNeverChecksIn() = runTest {
+        val rig = Rig(checkIns = emptyList())
+        val run = start(rig)
+        advanceTimeBy(120_000)
+        assertEquals(0, checkInsSaid(rig))
+        assertTrue(rig.audio.played.isEmpty())
         run.cancel()
     }
 
@@ -385,11 +675,11 @@ class CallTurnLoopTest {
         val run = start(rig)
         rig.utterance()
         runCurrent()
-        assertEquals(listOf("The build is green on main."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        assertEquals(listOf("The build is green on main."), rig.spoken.filter { it !in canned })
         advanceTimeBy(600)
         assertEquals(1, rig.audio.played.size)
         advanceTimeBy(3_000)
-        assertEquals(listOf("The build is green on main.", "Two tests were flaky but passed on retry."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        assertEquals(listOf("The build is green on main.", "Two tests were flaky but passed on retry."), rig.spoken.filter { it !in canned })
         // both played while the brain is still before its result (at 6 s)
         assertEquals(2, rig.audio.played.size)
         assertTrue(testScheduler.currentTime < 6_000)
@@ -459,7 +749,7 @@ class CallTurnLoopTest {
         val run = start(rig)
         rig.utterance()
         runCurrent()
-        assertEquals(listOf("Hello there, Sam.", "The deploy finished at noon."), rig.spoken.filter { it != DEFAULT_CALL_FILLER })
+        assertEquals(listOf("Hello there, Sam.", "The deploy finished at noon."), rig.spoken.filter { it !in canned })
         assertEquals(2, rig.audio.played.size)
         run.cancel()
     }
@@ -526,7 +816,7 @@ class CallTurnLoopTest {
         rig.say("go on"); rig.brainWith { s -> repeat(10) { s.write(long) }; BrainOutcome.Output("x") }
         val run = start(rig)
         rig.utterance(); runCurrent()
-        val said = rig.spoken.filter { it != DEFAULT_CALL_FILLER }
+        val said = rig.spoken.filter { it !in canned }
         assertTrue(said.sumOf { it.length } <= CALL_REPLY_CHARS)
         assertEquals(CALL_REPLY_CHARS / long.trim().length, said.size)
         run.cancel()
@@ -722,7 +1012,7 @@ class CallTurnLoopTest {
                         heardMs.set(ms)
                         if (ms in 500..2_500) "hello" else ""
                     },
-                    brain = { _, _, _ -> BrainOutcome.Output("hi GOODBYE") },
+                    brain = { _, _, _, _ -> BrainOutcome.Output("hi GOODBYE") },
                     speak = { tonePcm(600) },
                     command = { null },
                     postNotes = { },

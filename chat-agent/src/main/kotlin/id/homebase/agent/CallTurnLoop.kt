@@ -44,13 +44,17 @@ private val PUNCTUATION = Regex("[^\\p{L}\\p{N} ]")
 private val VOICE_COMMANDS = setOf("status", "cancel", "new")
 
 private const val SENTENCE_MIN_CHARS = 12
+private const val CLAUSE_MIN_CHARS = 20
 private val ABBREVIATIONS = setOf("mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "e.g", "i.e", "approx", "no", "fig", "inc", "ltd", "co")
 
 // Cuts streamed text into sentences as soon as each is complete: after . ! ? (and closing quotes or brackets) followed by whitespace, or
 // at a newline. Not after a known abbreviation or a single-letter initial, and never inside 3.5 (the dot must be followed by a space).
 // A piece under SENTENCE_MIN_CHARS is kept and merged with the next one; finish() gives the rest, however short.
-class SentenceSplitter(private val minChars: Int = SENTENCE_MIN_CHARS) {
+// Until the first piece is out it also cuts at a clause end (, ; : or an em/en dash, followed by whitespace) once the piece has
+// CLAUSE_MIN_CHARS, so speech starts before the first sentence is finished; 1,000 and 3:30 are never cut (no space after the mark).
+class SentenceSplitter(private val minChars: Int = SENTENCE_MIN_CHARS, private val clauseMinChars: Int = CLAUSE_MIN_CHARS) {
     private val buffer = StringBuilder()
+    private var emitted = false
     // where the next search for a sentence end starts (everything before it was checked)
     private var scanned = 0
 
@@ -72,12 +76,18 @@ class SentenceSplitter(private val minChars: Int = SENTENCE_MIN_CHARS) {
                         else -> j - 1
                     }
                 }
+                !emitted && c in ",;:—–" -> when {
+                    i + 1 >= buffer.length -> break // can't tell yet: "1," may become "1,000"
+                    buffer[i + 1].isWhitespace() && buffer.substring(0, i + 1).replace(WHITESPACE, " ").trim().length >= clauseMinChars -> i
+                    else -> -1
+                }
                 else -> -1
             }
             if (cut >= 0) {
                 val piece = buffer.substring(0, cut + 1).replace(WHITESPACE, " ").trim()
                 if (piece.length >= minChars) {
                     out += piece
+                    emitted = true
                     buffer.delete(0, cut + 1)
                     i = 0
                     continue
@@ -91,7 +101,7 @@ class SentenceSplitter(private val minChars: Int = SENTENCE_MIN_CHARS) {
         return out
     }
 
-    fun finish(): String? = buffer.toString().replace(WHITESPACE, " ").trim().also { buffer.clear(); scanned = 0 }.takeIf { it.isNotEmpty() }
+    fun finish(): String? = buffer.toString().replace(WHITESPACE, " ").trim().also { buffer.clear(); scanned = 0; emitted = false }.takeIf { it.isNotEmpty() }
 
     private fun abbreviation(dot: Int): Boolean {
         var start = dot

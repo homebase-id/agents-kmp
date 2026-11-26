@@ -402,7 +402,8 @@ deleted) when that is unset or down; each logs `call transcribed N chars in M ms
   (with the context again); at call end it is stopped (TERM first) and the tool lease released;
 - the reply is spoken while Claude writes it: text deltas (`stream_event` / `content_block_delta` / `text_delta`) are cut into sentences
   (at . ! ? followed by a space, or a newline; not after Dr., Mr., e.g. and the like or an initial, not inside 3.5 or a URL; pieces
-  under 12 characters merge with the next), each sentence goes to `callTts=` (the next one is synthesized while this one plays, one
+  under 12 characters merge with the next; the first piece of a reply is also cut at a clause end, a , ; : or em/en dash followed
+  by a space, once it has 20 characters, so speech starts before the first sentence is done; never inside 1,000 or 3:30), each sentence goes to `callTts=` (the next one is synthesized while this one plays, one
   waiting at most) and is played in order. A CLI that sends no partials still gets its whole result spoken sentence by sentence.
   Markdown is stripped per sentence, `PASS`/`NO_REPLY` are never spoken, and sentences past 300 characters a turn are dropped. If no
   sentence is queued after 1.5 s the `callFiller` is played once;

@@ -519,6 +519,27 @@ class CallTurnLoopTest {
         assertEquals(emptyList(), s.feed("ond one is not"))
     }
 
+    @Test
+    fun sentenceSplitterCutsOnlyTheFirstChunkAtAClause() {
+        fun split(vararg chunks: String): List<String> {
+            val s = SentenceSplitter()
+            return chunks.flatMap { s.feed(it) } + listOfNotNull(s.finish())
+        }
+        // first chunk at a comma once 20 characters are in; later chunks only at sentence ends
+        assertEquals(listOf("Sure, I can look into that,", "it takes a minute, maybe two.", "Then, we can talk, okay?"),
+            split("Sure, I can look into ", "that, it takes a minute, maybe two. Then, we can talk, okay?"))
+        val s = SentenceSplitter()
+        assertEquals(listOf("The meeting moved to Friday,"), s.feed("The meeting moved to Friday, so we have"))
+        // a short "Hi," is not cut alone, it merges into the first chunk
+        assertEquals(listOf("Hi, the order shipped today;", "it arrives Monday."), split("Hi, the order shipped today; it arrives Monday."))
+        // never inside 1,000 or 3:30, also when the number is split across deltas
+        assertEquals(listOf("It costs about 1,000 euros a month,", "all in."), split("It costs about 1,", "000 euros a month", ", all in."))
+        assertEquals(listOf("Version 3.5 costs 1,000 euros a month."), split("Version 3.5 costs 1,000 euros a month."))
+        // dashes and colons followed by a space cut too, 3:30 does not
+        assertEquals(listOf("We meet at 3:30 in the lobby —", "bring your badge."), split("We meet at 3:30 in the lobby — bring your badge."))
+        assertEquals(listOf("Here is what I found:", "two flights tomorrow."), split("Here is what I found: two flights tomorrow."))
+    }
+
     private class FakeCall : CallSession {
         val mutable = MutableStateFlow(CallState())
         override val state: StateFlow<CallState> = mutable.asStateFlow()

@@ -122,11 +122,14 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
     val operatorBrain = config.operatorBrain
     val transcribeCommand = config.transcribe
+    val whisperServer = if (agentCalls != null && operatorBrain != null && transcribeCommand != null) {
+        config.callTranscribeServer?.let { cmd -> config.callTranscribe?.let { WhisperServerProcess(cmd, it.port, File(dir, "logs/whisper-server.log"), ::log).also(WhisperServerProcess::ensure) } }
+    } else null
     if (agentCalls != null && operatorBrain != null && transcribeCommand != null) {
         val callBrain = config.callBrain ?: operatorBrain
         val ownerChat = { peer: OdinId -> config.allowlist.directWith(session.identity, peer) }
         agentCalls.hooks = CallHooks(
-            transcribe = shellTranscriber(transcribeCommand, ::log, emptyOk = true),
+            transcribe = callTranscriber(transcribeCommand, config.callTranscribe, whisperServer, ::log),
             openBrain = { peer ->
                 val lease = ownerChat(peer)?.let { chatTools?.lease(it, Tier.OPERATOR, peer, timeoutMs = config.callMaxMinutes * 60_000L) }
                 openLiveBrain(Brain(callBrain), config.operatorCwd, lease, config.operatorGroup, ::log)
@@ -267,6 +270,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     } finally {
         toolServer?.close()
         agentCalls?.close()
+        whisperServer?.close()
     }
 }
 

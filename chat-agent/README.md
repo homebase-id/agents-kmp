@@ -146,6 +146,8 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | ttsTimeout | e.g. `240s`; the command is killed after this | 240s |
 | ttsMaxChars | the spoken text is cut to this many characters (1 to 600; about 1 s of synthesis per character plus a 47 s cold start must fit in `ttsTimeout`, else a warning) | 150 |
 | callTts | command for live call speech, same contract as `tts=` (`<cmd> "<text file>" "<out file>"`, m4a out; `speak.sh` works). Default: the `tts=` command. A live conversation needs a fast engine here, see Choosing a fast callTts engine; 30 s limit per sentence | `tts` |
+| callTranscribe | base URL of a warm whisper.cpp `whisper-server` for live call speech, e.g. `http://127.0.0.1:8178`: each utterance's 16 kHz WAV is posted to `/inference` (no ffmpeg, no temp file, model loaded once). If the server fails, that utterance and the next ones go to `transcribe=` until it answers again (logged once each way). Unset = `transcribe=` per utterance. Ignored when calls are off | none |
+| callTranscribeServer | command that runs the server, started as `<cmd> <port>` (port from `callTranscribe`) when the watcher starts, again when it is found down and has exited (at most every 30 s), stopped with the agent; output in `logs/whisper-server.log`. `scripts/whisper-server.sh` does this with the same `WHISPER_*` knobs as `transcribe.sh`. Unset = you run the server yourself | none |
 | scheduleBrain | command for scheduled jobs, same contract as `operatorBrain`; use it to run them at a different `--effort` or model. Default: `operatorBrain` | `operatorBrain` |
 | callBrain | command for live call turns and the call notes, same contract as `operatorBrain` (`{mcp}`, `{session}`); use it to run a faster model on calls than for jobs. Default: `operatorBrain` | `operatorBrain` |
 | callFiller | text played once while a reply is being made (synthesized once at call start, kept in memory only) | `Hang on.` |
@@ -234,6 +236,20 @@ Arch / CachyOS:
 measured on the target). For better accuracy use `small` (about 470 MB, several times slower): download `ggml-small.bin` and set
 `WHISPER_MODEL=~/.local/share/whisper.cpp/ggml-small.bin` (systemd unit: add an `Environment=` line). Other knobs:
 `WHISPER_BIN`, `WHISPER_THREADS`, `WHISPER_LANG`, `TRANSCRIBE_MAX_SECONDS`. The transcript is untrusted chat text like any other.
+
+Live calls can skip the per-utterance process start (ffmpeg, then a fresh whisper-cli that loads the model, then the script's
+1 s poll): with `callTranscribe=http://127.0.0.1:8178` and `callTranscribeServer=$HOME/chat-agent/scripts/whisper-server.sh`
+the agent keeps one `whisper-server` (same model, `WHISPER_SERVER_BIN`, `WHISPER_MODEL`, `WHISPER_THREADS`, `WHISPER_LANG`)
+on 127.0.0.1 and posts each utterance to it; voice notes keep using `transcribe=`. Check that your whisper.cpp build has `whisper-server`
+next to `whisper-cli`. Measured on an M1 Pro (base model, 4 threads, five 1 to 4 s utterances, 3 rounds, machine under load 7):
+
+| path | CPU only (`-ng`) | Metal GPU |
+|---|---|---|
+| `transcribe.sh` per utterance | median 3.15 s | median 1.16 s |
+| warm `whisper-server` | median 1.83 s | median 0.14 s |
+
+On CPU the encoder's fixed 30 s window is most of what is left; whisper's `audio_ctx` cut it about 6x but took over 6 s
+on a one word "Yes." (decoder loop), so it is not used.
 
 ## Voice replies (text to speech)
 
@@ -354,7 +370,8 @@ writes the call log entry; the bot writes nothing extra for an inbound call.
 
 Remote audio (48 kHz, downmixed to mono if needed) is cut into utterances by an energy detector on 20 ms frames with an adaptive noise
 floor: speech starts after 3 voiced frames, ends after 700 ms of silence, utterances under 400 ms are dropped, and one is cut at 20 s.
-Each utterance becomes an in-memory WAV and goes through `transcribe=` (the temp copy is deleted; whisper filler such as
+Each utterance becomes an in-memory WAV and goes to the warm `callTranscribe=` server, or through `transcribe=` (the temp copy is
+deleted) when that is unset or down; each logs `call transcribed N chars in M ms` (whisper filler such as
 `[BLANK_AUDIO]` or `(silence)` is ignored). Then:
 
 - a one or two word `status`, `cancel`, `cancel <n>` or `new` runs that job command (the owner 1:1 context) and the answer is spoken;
@@ -391,7 +408,7 @@ pessimistic):
 |---|---|---|
 | silence that ends an utterance | 0.7 s | fixed |
 | KittenTTS 2 (`tts=` default), 16 words | 89 to 96 s for 5.5 to 8.3 s of audio | 11 to 17x slower than real time, 47 s cold start, 7.4 GB RSS |
-| transcribe (`whisper.cpp`, base) | 0.4 s on a real call | |
+| transcribe (`whisper.cpp`, base) | 0.4 to 1.2 s on a real call with `transcribe.sh` | a warm `callTranscribe` server drops the process start and model load, see Voice notes |
 | call brain (sonnet, effort low) | 9.2 s with a fresh `claude -p` per turn | most of it the CLI's startup (6 to 7 s to first token); one process per call now pays that once, `call brain N ms` in the log shows each turn |
 | fast `callTts` | 1.3 s on a real call | |
 
@@ -441,6 +458,18 @@ Image changes in `~/chat-agent-docker/Dockerfile` (keep the existing JDK 21 `ecl
           libxdamage1 libgl1 libglib2.0-0 \
         && rm -rf /var/lib/apt/lists/*
     # no TTS engine here: tts= and callTts= are host scripts reached over the socket (or a fast engine added later)
+
+The whisper stage that builds `whisper-cli` must also build `whisper-server` for `callTranscribe` (the current image configures
+with `-DWHISPER_BUILD_SERVER=OFF`, so it has only the CLI):
+
+    RUN cmake -B build -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF <existing flags> \
+        && cmake --build build -j --config Release --target whisper-cli whisper-server
+    # final stage, next to the whisper-cli copy:
+    COPY --from=whisper <whisper.cpp dir>/build/bin/whisper-server /usr/local/bin/whisper-server
+
+then in agent.conf `callTranscribe=http://127.0.0.1:8178` and `callTranscribeServer=/opt/chat-agent/scripts/whisper-server.sh`
+(`WHISPER_MODEL` as for `transcribe.sh`). The server listens on the container's loopback only. It holds the model resident (the base model is
+147 MB, plus buffers) inside the 4 GB cap.
 
 The webrtc-java native (`libwebrtc-java.so`, unpacked at first use into the temp dir) links against these; run `ldd` on it inside the image
 and add whatever it reports missing (the list above is the expected set, unverified until the first build). Rebuild the image tag, then change `Image=` in the quadlet.

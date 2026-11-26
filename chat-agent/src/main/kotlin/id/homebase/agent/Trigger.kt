@@ -121,6 +121,9 @@ class AgentConfig(
     val notifyJobsAfterMs: Long = DEFAULT_NOTIFY_JOBS_AFTER_MS,
     val calls: Boolean = false,
     val callTts: String? = null,
+    // whisper-server base URL for live call speech; null = transcribe= per utterance
+    val callTranscribe: java.net.URI? = null,
+    val callTranscribeServer: String? = null,
     // ponytail: same command contract as operatorBrain; only the model flag usually differs
     val callBrain: String? = null,
     // same contract as operatorBrain, for scheduled jobs (e.g. a different --effort); null = operatorBrain
@@ -369,6 +372,8 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         } ?: DEFAULT_NOTIFY_JOBS_AFTER_MS,
         calls = callsOn,
         callTts = str("callTts") ?: tts,
+        callTranscribe = parseCallTranscribeUrl(str("callTranscribe")).takeIf { callsOn },
+        callTranscribeServer = str("callTranscribeServer").takeIf { callsOn && parseCallTranscribeUrl(str("callTranscribe")) != null },
         callBrain = str("callBrain"),
         scheduleBrain = str("scheduleBrain"),
         callFiller = str("callFiller") ?: DEFAULT_CALL_FILLER,
@@ -384,6 +389,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             "WARNING: invalid callConverse '${str("callConverse")}', using on (on or off)".takeIf { converseMode != null && converseMode !in setOf("on", "off") },
             "WARNING: callMaxMinutes=${values["callMaxMinutes"]} is not in 1..$MAX_CALL_MINUTES, using $callMinutes".takeIf { values.containsKey("callMaxMinutes") && int("callMaxMinutes", -1) !in 1..MAX_CALL_MINUTES },
             "WARNING: callTts is set but calls are off, ignored".takeIf { str("callTts") != null && !callsOn },
+            "WARNING: callTranscribe is set but calls are off, ignored".takeIf { str("callTranscribe") != null && !callsOn },
+            "WARNING: invalid callTranscribe '${str("callTranscribe")}', calls use transcribe= (want a whisper-server URL like http://127.0.0.1:8178)".takeIf { callsOn && str("callTranscribe") != null && parseCallTranscribeUrl(str("callTranscribe")) == null },
+            "WARNING: callTranscribeServer needs a valid callTranscribe= URL, ignored".takeIf { callsOn && str("callTranscribeServer") != null && parseCallTranscribeUrl(str("callTranscribe")) == null },
             "WARNING: calls=on without transcribe= and operatorBrain=: the bot can still place calls but declines every incoming one and cannot hear replies".takeIf { callsOn && (str("transcribe") == null || str("operatorBrain") == null) },
             "WARNING: owner=$ownerKey is not in operators, so owner notifications (notify_owner, job results, call escalation) are off".takeIf { ownerKey != null && ownerKey != owner && notifyOwner == null && str("operatorBrain") != null },
             "WARNING: owner=$ownerKey is the bot's own identity, so there is no 1:1 to notify and owner notifications are off".takeIf { ownerKey != null && ownerKey == owner && str("operatorBrain") != null },

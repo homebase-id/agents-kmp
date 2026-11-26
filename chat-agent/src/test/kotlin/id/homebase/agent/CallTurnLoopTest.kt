@@ -105,7 +105,7 @@ class CallTurnLoopTest {
         fun loop() = CallTurnLoop(
             peer = owner, nickname = "agent", frames = frames.receiveAsFlow(), audio = audio,
             transcribe = { _, _ -> transcripts.removeFirstOrNull() },
-            brain = { prompt -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke() ?: BrainOutcome.Output("ok") },
+            brain = { prompt, _ -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke() ?: BrainOutcome.Output("ok") },
             speak = { text -> spoken += text; speakResult },
             command = { commands += it; commandReply },
             postNotes = { notes += it },
@@ -506,7 +506,7 @@ class CallTurnLoopTest {
                         heardMs.set(ms)
                         if (ms in 500..2_500) "hello" else ""
                     },
-                    brain = { BrainOutcome.Output("hi GOODBYE") },
+                    brain = { _, _ -> BrainOutcome.Output("hi GOODBYE") },
                     speak = { tonePcm(600) },
                     command = { null },
                     postNotes = { },

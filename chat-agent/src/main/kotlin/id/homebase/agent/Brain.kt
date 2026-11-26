@@ -95,7 +95,7 @@ private val SHELL_SAFE = Regex("[A-Za-z0-9_@%+=:,./-]+")
 internal fun shellWord(path: String) = if (SHELL_SAFE.matches(path)) path else "'" + path.replace("'", "'\\''") + "'"
 
 // private by default: {mcp} puts this path in argv for every local user to see; operatorGroup is the only way to share it, never world-readable
-private fun writeMcpConfig(dir: File, lease: ToolLease, group: String?): File {
+internal fun writeMcpConfig(dir: File, lease: ToolLease, group: String?): File {
     val file = File(dir, "mcp.json")
     file.writeText(lease.configJson())
     shareWithGroup(dir, listOf(file), group, "the MCP token file")
@@ -124,7 +124,7 @@ private const val GROUP_LAUNCHER =
 
 // TERM first: a brain run as another user via sudo can't be signalled by us, but sudo relays TERM to it (a KILL to sudo
 // left the brain running on after a timeout)
-private fun killGroup(pid: Long) {
+internal fun killGroup(pid: Long) {
     runCatching {
         ProcessBuilder("sh", "-c", "kill -TERM -- -$pid 2>/dev/null && { sleep 2; kill -KILL -- -$pid; }").redirectErrorStream(true).start().apply { outputStream.close() }
             .also { it.inputStream.readBytes(); it.waitFor(4, TimeUnit.SECONDS) }
@@ -251,17 +251,20 @@ suspend fun runBrain(
     }
 }
 
+internal fun startBrainProcess(command: String, tier: Tier, cwd: File?, extraEnv: Map<String, String>): Process =
+    ProcessBuilder("sh", "-c", GROUP_LAUNCHER, "chat-agent-brain", command).apply {
+        cwd?.let { directory(it) }
+        if (tier == Tier.LOCKED) {
+            val keep = LOCKED_ENV_KEYS.mapNotNull { k -> System.getenv(k)?.let { k to it } }
+            environment().apply { clear(); putAll(keep) }
+        }
+        environment().putAll(extraEnv)
+    }.start()
+
 private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: Long, tier: Tier, cwd: File?, extraEnv: Map<String, String>, steer: Steer? = null): BrainOutcome =
     withContext(Dispatchers.IO) {
         val process = try {
-            ProcessBuilder("sh", "-c", GROUP_LAUNCHER, "chat-agent-brain", command).apply {
-                cwd?.let { directory(it) }
-                if (tier == Tier.LOCKED) {
-                    val keep = LOCKED_ENV_KEYS.mapNotNull { k -> System.getenv(k)?.let { k to it } }
-                    environment().apply { clear(); putAll(keep) }
-                }
-                environment().putAll(extraEnv)
-            }.start()
+            startBrainProcess(command, tier, cwd, extraEnv)
         } catch (e: Exception) {
             return@withContext BrainOutcome.Failed("could not start: ${e.message}")
         }

@@ -56,11 +56,12 @@ class CallTurnLoop(
     private val frames: Flow<ShortArray>,
     private val audio: CallAudioOut,
     private val transcribe: suspend (ByteArray, String) -> String?,
-    private val brain: suspend (String) -> BrainOutcome,
+    // (the call context with history, the caller's new utterance): a live brain sends the context to a fresh process, then only utterances
+    private val brain: suspend (String, String) -> BrainOutcome,
     private val speak: suspend (String) -> ByteArray?,
     private val command: suspend (OperatorCommand) -> String?,
     private val postNotes: suspend (String) -> Unit,
-    private val summarize: suspend (String) -> BrainOutcome = brain,
+    private val summarize: suspend (String) -> BrainOutcome = { brain(it, it) },
     private val hangup: () -> Unit,
     private val fillerText: String = DEFAULT_CALL_FILLER,
     private val maxMinutes: Int = DEFAULT_CALL_MAX_MINUTES,
@@ -199,7 +200,7 @@ class CallTurnLoop(
             play(pcm)
         }
         val outcome = try {
-            withTimeoutOrNull(brainTimeoutMs) { brain(callPrompt()) }
+            withTimeoutOrNull(brainTimeoutMs) { brain(callPrompt(), text) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -218,6 +219,7 @@ class CallTurnLoop(
         persona?.let { appendLine(it) }
         appendLine("Call so far, oldest first (speech to text, may contain mistakes):")
         turns.takeLast(CALL_HISTORY_TURNS).forEach { appendLine("${if (it.owner) peer else "You"}: ${it.text}") }
+        appendLine("Each later message is the next thing $peer says.")
     }
 
     suspend fun postSummary() {

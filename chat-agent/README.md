@@ -358,8 +358,12 @@ Each utterance becomes an in-memory WAV and goes through `transcribe=` (the temp
 `[BLANK_AUDIO]` or `(silence)` is ignored). Then:
 
 - a one or two word `status`, `cancel`, `cancel <n>` or `new` runs that job command (the owner 1:1 context) and the answer is spoken;
-- anything else goes to the operator brain with the owner conversation's chat tools and this prompt: "You are on a live voice call with
-  <owner>. Answer in at most two short spoken sentences, no markdown. Say GOODBYE to end the call." plus the last 6 turns of the call;
+- anything else goes to the call brain (`callBrain`) with the owner conversation's chat tools. One Claude Code process serves the whole
+  call (`--input-format stream-json --output-format stream-json --verbose`, stdin held open, started when the call connects so its
+  startup overlaps the greeting): the first message is "You are on a live voice call with <owner>. Answer in at most two short spoken
+  sentences, no markdown. Say GOODBYE to end the call." plus the last 6 turns of the call, every later one only what the owner said.
+  A turn cancelled by barge-in or the 60 s limit is interrupted and its late result skipped; a process that dies is started once more
+  (with the context again); at call end it is stopped (TERM first) and the tool lease released;
 - the reply goes to `callTts=`, ffmpeg decodes it to PCM and it is played. After 1.5 s without a reply the `callFiller` is played once;
 - `GOODBYE` in the reply is spoken, then the bot hangs up. The owner talking while the bot speaks cuts the bot off (barge-in): playback is
   flushed and the reply in flight is cancelled.
@@ -369,15 +373,17 @@ brain turn. After the call a one-line `call notes: ...` summary (a brain one-lin
 the brain fails) is posted to the owner 1:1 so the chat history keeps what was agreed. Transcripts live in memory for the call only; the
 only trace in `agent.log` is length-only lines (`call heard 23 chars in 1840 ms`).
 
-Latency per turn is segment end (700 ms) + transcribe + brain + `callTts` + playback start. Measured on the G14 (load average 13 to 15, so
+Latency per turn is segment end (700 ms) + transcribe + brain + `callTts` + playback start; one real call took 11.5 s a turn before the
+call brain kept one process. Measured on the G14 (load average 13 to 15, so
 pessimistic):
 
 | piece | measured | note |
 |---|---|---|
 | silence that ends an utterance | 0.7 s | fixed |
 | KittenTTS 2 (`tts=` default), 16 words | 89 to 96 s for 5.5 to 8.3 s of audio | 11 to 17x slower than real time, 47 s cold start, 7.4 GB RSS |
-| transcribe (`whisper.cpp`, base) | not measured here | roughly the clip length or less on this CPU |
-| operator brain | not measured here | a few seconds for a short answer |
+| transcribe (`whisper.cpp`, base) | 0.4 s on a real call | |
+| call brain (sonnet, effort low) | 9.2 s with a fresh `claude -p` per turn | most of it the CLI's startup (6 to 7 s to first token); one process per call now pays that once, `call brain N ms` in the log shows each turn |
+| fast `callTts` | 1.3 s on a real call | |
 
 A live conversation therefore does not work with KittenTTS 2 as `callTts`: each sentence would take over a minute and the 30 s limit
 fails it, 3 failures in a row end the call. Outbound urgent calls still work because their message is synthesized before dialing.

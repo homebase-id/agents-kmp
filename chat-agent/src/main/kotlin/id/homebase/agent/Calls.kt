@@ -359,7 +359,8 @@ class InboundCalls(
 
 class CallHooks(
     val transcribe: suspend (ByteArray, String) -> String?,
-    val brain: suspend (OdinId, String) -> BrainOutcome,
+    // one brain process per call, started at connect and closed when the call ends
+    val openBrain: suspend (OdinId) -> LiveBrain,
     val command: suspend (OdinId, OperatorCommand) -> String?,
     val notes: suspend (OdinId, String) -> Unit,
     val summarize: suspend (OdinId, String) -> BrainOutcome,
@@ -424,9 +425,10 @@ class AgentCalls(
 
     private suspend fun converse(peer: OdinId, opening: String?) {
         val h = hooks ?: return
+        val brain = h.openBrain(peer)
         val loop = CallTurnLoop(
             peer = peer.toString(), nickname = config.nickname, frames = remote.frames, audio = player,
-            transcribe = h.transcribe, brain = { h.brain(peer, it) }, speak = callSynth, command = { h.command(peer, it) },
+            transcribe = h.transcribe, brain = brain::ask, speak = callSynth, command = { h.command(peer, it) },
             postNotes = { h.notes(peer, it) }, summarize = { h.summarize(peer, it) }, hangup = service::hangup,
             fillerText = config.callFiller, maxMinutes = config.callMaxMinutes, persona = config.persona, log = log,
         )
@@ -435,7 +437,10 @@ class AgentCalls(
             end = loop.run(opening)
         } finally {
             log("call loop ended: $end")
-            withContext(NonCancellable) { loop.postSummary() }
+            withContext(NonCancellable) {
+                brain.close()
+                loop.postSummary()
+            }
         }
     }
 
@@ -520,7 +525,7 @@ suspend fun callOwner(profile: String, to: String, say: String, verbose: Boolean
     }
 }
 
-private val CALL_TAGS = setOf("CallController", "CallSignaling", "CallStateMachine", "CallService", "CallIceServers", "WebRtcJava", "PeerLink")
+private val CALL_TAGS = setOf("CallController", "CallSignaling", "CallStateMachine", "CallService", "CallIceServers", "PeerLink")
 
 class CallInfoWriter(private val inner: LogWriter) : LogWriter() {
     override fun isLoggable(tag: String, severity: Severity) = severity >= Severity.Warn || (severity == Severity.Info && tag in CALL_TAGS)

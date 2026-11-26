@@ -293,13 +293,14 @@ fun visibilityFor(config: AgentConfig, trust: TrustPolicy, tier: Tier, members: 
 class ChatTools(private val server: ChatToolServer, private val config: AgentConfig, private val session: Session, private val previews: LinkPreviewSource?, private val schedules: ScheduleStore? = null, private val voice: VoiceOut? = null, private val notifier: OwnerNotifier? = null, private val approvals: ApprovalGate? = null, private val peers: PeerLink? = null) {
     private val trust = TrustPolicy(config, session.identity)
 
-    fun lease(conversation: Uuid, tier: Tier, sender: OdinId?): ToolLease? {
+    // timeoutMs: how long the lease is good for (a live call holds one for the whole call); default the brain timeout
+    fun lease(conversation: Uuid, tier: Tier, sender: OdinId?, timeoutMs: Long? = null): ToolLease? {
         if (tier == Tier.LOCKED && !config.lockedChat) return null
         val allowlist = config.allowlist.copy(conversation, false)
         val members = allowlist.info(conversation)?.members
         val noteToSelf = conversation == ChatProtocol.ConversationWithYourselfId
         val visible = visibilityFor(config, trust, tier, members, noteToSelf, conversation)
-        val timeout = if (tier == Tier.OPERATOR) config.operatorTimeoutMs else BRAIN_TIMEOUT_MS
+        val timeout = timeoutMs ?: if (tier == Tier.OPERATOR) config.operatorTimeoutMs else BRAIN_TIMEOUT_MS
         return server.open(
             RunScope(conversation, tier, sender),
             WatcherBackend(session, config, allowlist, previews, schedules?.takeIf { tier == Tier.OPERATOR }?.let { ScheduleScope(it, conversation, (sender ?: session.identity).toString()) }, voice, notifier?.takeIf { tier == Tier.OPERATOR }, conversation,

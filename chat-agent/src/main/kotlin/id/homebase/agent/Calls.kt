@@ -5,7 +5,7 @@ import dev.onvoid.webrtc.media.audio.CustomAudioSource
 import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule
 import id.homebase.api.client.eventbus.EventBus
 import id.homebase.api.client.liverelay.LiveRelayProvider
-import id.homebase.api.client.calling.CallIceServer
+import id.homebase.api.client.calling.IceServersProvider
 import id.homebase.api.client.websockets.StunUrlStore
 import id.homebase.api.common.OdinId
 import id.homebase.chat.services.calling.CallChannel
@@ -13,6 +13,7 @@ import id.homebase.chat.services.calling.CallDirection
 import id.homebase.chat.services.calling.CallEndReason
 import id.homebase.chat.services.calling.CallEngine
 import id.homebase.chat.services.calling.CallEngineFactory
+import id.homebase.chat.services.calling.CallIceServerSource
 import id.homebase.chat.services.calling.CallIceServers
 import id.homebase.chat.services.calling.RingbackTone
 import id.homebase.chat.services.calling.CallPhase
@@ -216,14 +217,12 @@ fun headlessEngineFactory(player: PcmPlayer, remote: RemoteAudio, open: MutableS
     CountedEngine(engine, open)
 }
 
-// Only the handshake's STUN URLs, read as each engine is built, as before chat-kmp asked its server for TURN logins:
-// reuseForMs = 0 re-reads them when the engine is built, and fromServer = false keeps an ICE restart on the servers it had.
-internal fun handshakeStun(urls: StateFlow<List<String>>): suspend (String) -> CallIceServers = {
-    val stun = urls.value.ifEmpty { withTimeoutOrNull(STUN_WAIT_MS) { urls.first { it.isNotEmpty() } } ?: emptyList() }
-    CallIceServers(if (stun.isEmpty()) emptyList() else listOf(CallIceServer(stun)), reuseForMs = 0, fromServer = false)
+// The app's source: the server's STUN and TURN login, falling back to the handshake's STUN URLs. STUN alone never
+// connected from the box (rootless podman behind the home router); TURN relays the audio.
+internal fun serverIce(session: Session, stunUrls: StateFlow<List<String>>, log: (String) -> Unit): suspend (String) -> CallIceServers {
+    val source = CallIceServerSource({ peer -> IceServersProvider(session.http, session.credentials).iceServers(peer) }, stunUrls)
+    return { peer -> source.forCall(peer).also { log("call ice servers for $peer: $it") } }
 }
-
-private const val STUN_WAIT_MS = 3_000L
 
 // Headless: there is no speaker for the caller's ringback tone.
 private object SilentRingback : RingbackTone {
@@ -392,7 +391,7 @@ class AgentCalls(
             }
         },
         engineFactory = headlessEngineFactory(player, remote, openEngines),
-        iceServers = handshakeStun(StunUrlStore(eventBus, session.credentials.credentialsFlow.map { it?.domain?.domainName }, scope).urls),
+        iceServers = serverIce(session, StunUrlStore(eventBus, session.credentials.credentialsFlow.map { it?.domain?.domainName }, scope).urls, log),
         ringback = SilentRingback,
         scope = scope,
         recordEvent = { peer, event ->

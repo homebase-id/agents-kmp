@@ -102,6 +102,44 @@ class AgentUiTest {
     }
 
     @Test
+    fun theFewShotExamplesAreValidWellDesignedCardsInTheSendUiSchema() {
+        val send = agentUiTools().first { it.name == SEND_UI_TOOL }
+        val treeDoc = ((send.properties["tree"] as JsonObject)["description"] as JsonPrimitive).content
+        assertEquals(3, CARD_EXAMPLES.size)
+        for (e in CARD_EXAMPLES) {
+            requireValidTree(e.tree.encodeToByteArray(), emptySet())
+            assertEquals(null, designMistake(e.tree.encodeToByteArray()), e.what)
+            assertTrue(treeDoc.contains(e.tree), e.what)
+        }
+        // Claude Code drops a tool description past 4096 characters
+        for (t in agentUiTools()) assertTrue(t.description.length < 4096, "${t.name} description is ${t.description.length} characters")
+        assertTrue(treeDoc.length < 4096, "tree description is ${treeDoc.length} characters")
+    }
+
+    @Test
+    fun aBadlyDesignedCardIsRefusedWithTheFix() = runBlocking {
+        val fake = Fake()
+        fun btn(id: String, label: String = "Go", action: String = id) = """{"id":"$id","type":"button","label":"$label","action":{"id":"$action"}}"""
+        fun refusal(children: String, nodes: String) = runBlocking {
+            toolSendUi(fake, args("tree" to """{"root":"c","nodes":[{"id":"c","type":"card","children":[$children]},$nodes]}""", "fallback" to "x")).text
+        }
+        assertEquals("refused: card design: the card has 4 buttons (a, b, c2, d); keep at most 3 actions in one row at the bottom, turn a choice into a select and links into inline markdown links",
+            refusal("\"r\"", """{"id":"r","type":"row","children":["a","b","c2","d"]},${btn("a")},${btn("b")},${btn("c2")},{"id":"d","type":"button","label":"Copy","copy":"x"}"""))
+        assertTrue(refusal("\"t\"", """{"id":"t","type":"text","markdown":"${"a".repeat(701)}"}""")
+            .startsWith("refused: card design: node t (text) is 701 characters; keep a text to a few lines (at most 700): split it into one section per item"))
+        val link = "refused: card design: node b (button) \"%s\" is a link, but a button cannot open a URL; put the link inline in the text where it belongs, as [name](url)"
+        assertEquals(link.format("Invoice link"), refusal("\"b\"", btn("b", "Invoice link")))
+        assertEquals(link.format("https://example.com"), refusal("\"b\"", btn("b", "https://example.com")))
+        assertEquals(link.format("Invoice"), refusal("\"b\"", btn("b", "Invoice", "open_link.1042")))
+        assertEquals("refused: card design: node c (card) stacks buttons a, b one per line; put the actions in one row at the bottom", refusal("\"a\",\"b\"", "${btn("a")},${btn("b")}"))
+        assertTrue(fake.sent.isEmpty())
+        // a copy button may say link; one button needs no row; actions in a row pass
+        assertFalse(refusal("\"b\"", """{"id":"b","type":"button","label":"Copy link","copy":"https://example.com"}""").startsWith("refused"))
+        assertFalse(refusal("\"a\"", btn("a", "Unlinked")).startsWith("refused"))
+        assertFalse(refusal("\"r\"", """{"id":"r","type":"row","children":["a","b"]},${btn("a")},${btn("b")}""").startsWith("refused"))
+    }
+
+    @Test
     fun editUiNamesTheOffendingNodeAndImagesOutOfRange() = runBlocking {
         val c = card(rev = 0)
         val fake = Fake(listOf(c))
@@ -110,6 +148,8 @@ class AgentUiTest {
         assertEquals("node i (image) payloadKey chat_web3 is out of range; use one of chat_web0, chat_web1",
             treeMistake("""{"root":"i","nodes":[{"id":"i","type":"image","payloadKey":"chat_web3","alt":"a"}]}""".encodeToByteArray(), setOf("chat_web1", "chat_web0")))
         assertEquals(null, treeMistake(tree.encodeToByteArray(), emptySet()))
+        val stacked = """{"root":"c","nodes":[{"id":"c","type":"card","children":["a","b"]},{"id":"a","type":"button","label":"A","action":{"id":"a"}},{"id":"b","type":"button","label":"B","action":{"id":"b"}}]}"""
+        assertTrue(toolEditUi(fake, args("messageId" to c.id.toString(), "tree" to stacked)).text.startsWith("refused: card design: node c (card) stacks buttons a, b"))
         assertTrue(fake.edits.isEmpty())
     }
 

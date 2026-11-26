@@ -84,6 +84,43 @@ fun treeMistake(tree: ByteArray, imageKeys: Set<String>): String? {
     return null
 }
 
+const val CARD_MAX_BUTTONS = 3
+const val CARD_TEXT_MAX = 700
+private val LINK_LABEL = Regex("(?i)\\b(links?|urls?)\\b|https?:|www\\.")
+private val LINK_ACTION = Regex("(?i)(^|[._-])(links?|urls?|https?)($|[._-])")
+
+/** The design mistakes a model-built card makes (a markdown wall, stacked buttons, link buttons); null when none. Code-built cards skip it. */
+fun designMistake(tree: ByteArray): String? {
+    val root = runCatching { Json.parseToJsonElement(tree.decodeToString()) }.getOrNull() as? JsonObject ?: return null
+    val nodes = (root["nodes"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return null
+    fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val types = nodes.mapNotNull { n -> n.str("id")?.let { it to n.str("type") } }.toMap()
+    val buttons = nodes.filter { it.str("type") == "button" }
+    if (buttons.size > CARD_MAX_BUTTONS) {
+        return "the card has ${buttons.size} buttons (${buttons.joinToString { it.str("id").orEmpty() }}); keep at most $CARD_MAX_BUTTONS actions in one row at the bottom, turn a choice into a select and links into inline markdown links"
+    }
+    for (n in nodes) {
+        val id = n.str("id") ?: continue
+        val markdown = n.str("markdown")
+        if (n.str("type") == "text" && markdown != null && markdown.codePointCount(0, markdown.length) > CARD_TEXT_MAX) {
+            return "node $id (text) is ${markdown.codePointCount(0, markdown.length)} characters; keep a text to a few lines (at most $CARD_TEXT_MAX): split it into one section per item (a label text and a short body text) or a table for label/value data"
+        }
+        val actionId = ((n["action"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content.orEmpty()
+        if (n.str("type") == "button" && "copy" !in n && (LINK_LABEL.containsMatchIn(n.str("label").orEmpty()) || LINK_ACTION.containsMatchIn(actionId))) {
+            return "node $id (button) \"${n.str("label")}\" is a link, but a button cannot open a URL; put the link inline in the text where it belongs, as [name](url)"
+        }
+        val stacked = (n["children"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { types[it] == "button" }
+        if (stacked.size >= 2 && n.str("type") != "row") {
+            return "node $id (${n.str("type")}) stacks buttons ${stacked.joinToString()} one per line; put the actions in one row at the bottom"
+        }
+    }
+    return null
+}
+
+fun requireGoodDesign(tree: ByteArray) {
+    designMistake(tree)?.let { throw IllegalArgumentException("card design: $it") }
+}
+
 fun requireValidTree(tree: ByteArray, imageKeys: Set<String>) {
     treeMistake(tree, imageKeys)?.let { throw IllegalArgumentException("tree is invalid: $it") }
     val result = AgentUiTree.decode(tree, imageKeys)
@@ -134,13 +171,14 @@ suspend fun toolSendUi(backend: AgentBackend, args: JsonObject?): ToolReply = gu
         val root = backend.filesDir ?: return@guarded ToolReply("refused: no mcpFilesDir is configured, card images are disabled", true)
         paths.map { loadInside(root, it) }
     }
-    ToolReply("sent agent card ${sendUi(backend, conversationId, treeArg(args), stringArg(args, "fallback"), stringArg(args, "title"), images)}")
+    val tree = treeArg(args).also(::requireGoodDesign)
+    ToolReply("sent agent card ${sendUi(backend, conversationId, tree, stringArg(args, "fallback"), stringArg(args, "title"), images)}")
 }
 
 suspend fun toolEditUi(backend: AgentBackend, args: JsonObject?): ToolReply = guarded {
     val conversationId = sendTarget(backend, args)
     val message = findMessage(backend.messages(conversationId, LOOKUP_WINDOW), stringArg(args, "messageId") ?: "")
-    val next = editUi(backend, conversationId, message, treeArg(args), stringArg(args, "fallback"), stringArg(args, "title"))
+    val next = editUi(backend, conversationId, message, treeArg(args).also(::requireGoodDesign), stringArg(args, "fallback"), stringArg(args, "title"))
     ToolReply("edited agent card ${message.id.toString().take(ID_PREFIX)}, now rev ${next.rev}")
 }
 
@@ -218,14 +256,68 @@ suspend fun editUiCommand(profile: String, conversation: Uuid?, messageId: Strin
 
 private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <file.json> required")).readBytes()
 
-private const val AGENT_UI_RULES = "The tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. Rules: text uses `markdown` (never `text`, which is ignored); a button needs a `label` and either an `action` with an `id` or `copy` (text up to 2000 characters the device copies, nothing is sent to you; never both); give ids, codes and links the owner may want to paste a copy button, e.g. {\"type\":\"button\",\"label\":\"Copy id\",\"copy\":\"<text>\"}; an image's payloadKey must name one of the card's images; buttons take a `style` (filled, tonal, outlined, text, destructive): one filled primary action per card, tonal or outlined secondaries, destructive for discard or delete, text for minor ones; a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused."
+private const val AGENT_UI_RULES = "Design: plan first: what is the one decision or action, and what are the items? Then map content to nodes: " +
+    "one `title` text at most, at the top; several items get one section each (a column of a `label` text naming the item and a short `body` text), never one markdown wall split by --- rules or headings; " +
+    "items with the same fields, or label/value facts, go in a `table` (2 columns for label/value); links go inline as markdown links, [name](url), in the text they belong to: a button cannot open a URL; " +
+    "a decision is a `select` with an `action`, or a select plus one button that `include`s it; at most $CARD_MAX_BUTTONS buttons, all in ONE `row` at the bottom, exactly one `filled` primary, the rest tonal, outlined or text, destructive for discard or delete; " +
+    "keep each text to a few lines (refused over $CARD_TEXT_MAX characters), body for content, label for item names, caption for metadata, nothing bigger; a nested toned card only for a real highlight or warning; no nested scrolling (a horizontal list is for images); " +
+    "the fallback is a complete one-line summary. " +
+    "Mechanics: the tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. " +
+    "Rules: text uses `markdown` (never `text`, which is ignored); a table has `header` (strings) and `rows` (arrays of strings); progress has `value` 0..1 (null while unknown) and a `label`; " +
+    "a button needs a `label` and either an `action` with an `id` or `copy` (text up to 2000 characters the device copies, nothing is sent to you; never both); give an id or code the owner will want to paste a copy button, e.g. {\"type\":\"button\",\"label\":\"Copy id\",\"copy\":\"<text>\"}; " +
+    "an image's payloadKey must name one of the card's images; a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; " +
+    "multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused."
+
+class CardExample(val what: String, val fallback: String, tree: String) {
+    val tree: String = Json.parseToJsonElement(tree).toString()
+}
+
+// few-shot cards for send_ui, in the tree parameter (Claude Code cuts a tool description at 4096 characters): they beat rules for layout, and a test keeps them valid
+val CARD_EXAMPLES = listOf(
+    CardExample("several items and one decision", "3 things need you today: an overdue invoice, a renewal and a review", """{"root":"c","nodes":[
+        {"id":"c","type":"card","children":["h","i1","i2","i3","pick","acts"]},
+        {"id":"h","type":"text","style":"title","markdown":"3 things need you today"},
+        {"id":"i1","type":"column","children":["i1h","i1b"]},
+        {"id":"i1h","type":"text","style":"label","markdown":"Invoice 1042 is overdue"},
+        {"id":"i1b","type":"text","markdown":"Due Nov 20, 480 EUR. [Open invoice](https://example.com/inv/1042)"},
+        {"id":"i2","type":"column","children":["i2h","i2b"]},
+        {"id":"i2h","type":"text","style":"label","markdown":"Hosting plan renews Dec 1"},
+        {"id":"i2b","type":"text","markdown":"The price goes up 20%. [Plan details](https://example.com/plan)"},
+        {"id":"i3","type":"column","children":["i3h","i3b"]},
+        {"id":"i3h","type":"text","style":"label","markdown":"Feedback asked on the roadmap"},
+        {"id":"i3b","type":"text","markdown":"A teammate wants comments by Friday. [Read the draft](https://example.com/roadmap)"},
+        {"id":"pick","type":"select","label":"Do first","options":[{"id":"inv","label":"Invoice"},{"id":"plan","label":"Renewal"},{"id":"road","label":"Roadmap"}]},
+        {"id":"acts","type":"row","children":["done"]},
+        {"id":"done","type":"button","label":"Done","style":"filled","action":{"id":"done","include":["pick"]}}
+    ]}"""),
+    CardExample("a status report", "Site migration: 3 of 5 steps done, link check running", """{"root":"c","nodes":[
+        {"id":"c","type":"card","children":["h","p","t","note"]},
+        {"id":"h","type":"text","style":"title","markdown":"Site migration"},
+        {"id":"p","type":"progress","value":0.6,"label":"3 of 5 steps"},
+        {"id":"t","type":"table","header":["Step","Status"],"rows":[["Export data","Done"],["Copy files","Done"],["Update DNS","Done"],["Check links","Running"],["Switch traffic","Waiting"]]},
+        {"id":"note","type":"card","tone":"secondary","children":["n"]},
+        {"id":"n","type":"text","markdown":"12 pages still point at the old domain; I'll fix them before the switch."}
+    ]}"""),
+    CardExample("a draft awaiting approval", "Draft reply to the kickoff thread, waiting for your approval", """{"root":"c","nodes":[
+        {"id":"c","type":"card","children":["h","body","meta","acts"]},
+        {"id":"h","type":"text","style":"title","markdown":"Draft reply"},
+        {"id":"body","type":"text","markdown":"Thanks for the quick turnaround. Thursday at 10 works; I'll send the agenda the day before."},
+        {"id":"meta","type":"text","style":"caption","markdown":"Re: Project kickoff · from your work address"},
+        {"id":"acts","type":"row","children":["ok","edit","drop"]},
+        {"id":"ok","type":"button","label":"Approve","style":"filled","action":{"id":"approve"}},
+        {"id":"edit","type":"button","label":"Edit","style":"tonal","action":{"id":"edit"}},
+        {"id":"drop","type":"button","label":"Discard","style":"destructive","action":{"id":"discard"}}
+    ]}"""),
+)
+
+private fun cardExamples() = CARD_EXAMPLES.joinToString(" ") { "Example, ${it.what} (fallback \"${it.fallback}\"): ${it.tree}" }
 
 fun agentUiTools(): List<ToolDef> = listOf(
     ToolDef(
-        SEND_UI_TOOL, "Send an interactive card built from native blocks. Prefer a card over text for any structured reply: options or choices, a status, a plan, results with several items, anything with images; use plain text only for short conversational answers. Taps come back to you as card actions. Returns the card's message id. $AGENT_UI_RULES The card is your reply: put everything in it and, once it is sent, output exactly $NO_REPLY instead of restating it (any closing text is dropped).",
+        SEND_UI_TOOL, "Send an interactive card built from native blocks. Prefer a card over text for any structured reply: options or choices, a status, a plan, results with several items, anything with images; use plain text only for short conversational answers. Taps come back to you as card actions. Returns the card's message id. $AGENT_UI_RULES Copy the layout of the examples in the tree parameter. The card is your reply: put everything in it and, once it is sent, output exactly $NO_REPLY instead of restating it (any closing text is dropped).",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
-            put("tree", buildJsonObject { put("type", "object"); put("description", "Flat node list, children are ids: {\"root\":\"c\",\"nodes\":[{\"id\":\"c\",\"type\":\"card\",\"children\":[\"t\",\"b\"]},{\"id\":\"t\",\"type\":\"text\",\"markdown\":\"Post this?\"},{\"id\":\"b\",\"type\":\"button\",\"label\":\"Approve\",\"style\":\"filled\",\"action\":{\"id\":\"approve\",\"include\":[\"inputId\"]}}]}") })
+            put("tree", buildJsonObject { put("type", "object"); put("description", "Flat node list, children are ids. ${cardExamples()}") })
             put("fallback", buildJsonObject { put("type", "string"); put("description", "Plain text shown while it loads, on older apps and when copied, at most 1000 characters") })
             put("title", buildJsonObject { put("type", "string"); put("description", "Optional, at most 80 characters, for the conversation list") })
             put("images", buildJsonObject { put("type", "array"); put("description", "Up to 10 image files in the files directory, referenced in the tree as payloadKey chat_web0, chat_web1, ... in this order"); put("items", buildJsonObject { put("type", "string") }) })

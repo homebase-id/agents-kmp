@@ -195,6 +195,14 @@ class OutgoingTest {
     }
 
     @Test
+    fun thumbLadderIsTheOld320And640WithTheSourceSizeAddedWhenOneIsDropped() {
+        fun plan(w: Int, h: Int) = getRevisedThumbs(id.homebase.api.image.ImageSize(w, h), standardThumbSizes).map { Triple(it.maxPixelDimension, it.quality, it.maxBytes) }
+        assertEquals(listOf(Triple(320, 84, 26 * 1024), Triple(640, 84, 102 * 1024)), plan(4000, 3000))
+        assertEquals(listOf(Triple(320, 84, 26 * 1024), Triple(600, 84, 97_920)), plan(600, 400))
+        assertEquals(listOf(Triple(200, 84, 16_640)), plan(150, 200))
+    }
+
+    @Test
     fun unreadableImageFallsBackToAPlainFile() = runBlocking<Unit> {
         val staged = buildOutgoingBundle(listOf(OutFile("fake.png", "not really a png".encodeToByteArray())), JvmFileOperationsProvider())
         val p = staged.bundle.payloads.single()

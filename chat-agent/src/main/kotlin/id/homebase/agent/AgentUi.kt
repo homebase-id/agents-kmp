@@ -36,7 +36,7 @@ fun ChatMsg.agentUiAction(): AgentUiActionDescriptor? =
 
 private val NODE_TYPES = listOf(
     "card", "row", "column", "list", "text", "image", "chip", "divider", "table", "progress",
-    "button", "toggle", "textInput", "select", "multiSelect",
+    "button", "toggle", "textInput", "select", "multiSelect", "listItem", "facts", "badge",
 )
 
 /** Names the node and field behind the common tree mistakes, which the validator reports only as "nothing to show" or not at all; null when none is found. */
@@ -64,10 +64,14 @@ fun treeMistake(tree: ByteArray, imageKeys: Set<String>): String? {
                     if (copy.isNullOrBlank()) return "$at has an empty copy; give it the text to copy"
                     if (copy.codePointCount(0, copy.length) > COPY_CODEPOINTS) return "$at copy is over $COPY_CODEPOINTS characters"
                     if ("action" in node) return "$at has both copy and action; a button does one: copy text on the device, or send an action"
+                } else if ("url" in node) {
+                    // a url button opens the link on the device and sends nothing back
+                    if (str("url")?.startsWith("https://") != true) return "$at url must be an https:// link"
+                    if ("action" in node) return "$at has both url and action; a button does one: open a link, or send an action"
                 } else {
                     val action = node["action"] as? JsonObject
                     if ((action?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content.isNullOrBlank()) {
-                        return "$at has no action; give it \"action\":{\"id\":\"<action id>\"}, or \"copy\":\"<text>\" for a copy button"
+                        return "$at has no action; give it \"action\":{\"id\":\"<action id>\"}, \"url\":\"https://...\" for a link button, or \"copy\":\"<text>\" for a copy button"
                     }
                 }
             }
@@ -95,19 +99,20 @@ fun designMistake(tree: ByteArray): String? {
     val nodes = (root["nodes"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return null
     fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
     val types = nodes.mapNotNull { n -> n.str("id")?.let { it to n.str("type") } }.toMap()
-    val buttons = nodes.filter { it.str("type") == "button" }
+    // link buttons open on the device, so a list item's trailing link is not an action and does not count
+    val buttons = nodes.filter { it.str("type") == "button" && "url" !in it }
     if (buttons.size > CARD_MAX_BUTTONS) {
-        return "the card has ${buttons.size} buttons (${buttons.joinToString { it.str("id").orEmpty() }}); keep at most $CARD_MAX_BUTTONS actions in one row at the bottom, turn a choice into a select and links into inline markdown links"
+        return "the card has ${buttons.size} action buttons (${buttons.joinToString { it.str("id").orEmpty() }}); keep at most $CARD_MAX_BUTTONS actions in one row at the bottom, turn a choice into a select and links into url buttons"
     }
     for (n in nodes) {
         val id = n.str("id") ?: continue
         val markdown = n.str("markdown")
         if (n.str("type") == "text" && markdown != null && markdown.codePointCount(0, markdown.length) > CARD_TEXT_MAX) {
-            return "node $id (text) is ${markdown.codePointCount(0, markdown.length)} characters; keep a text to a few lines (at most $CARD_TEXT_MAX): split it into one section per item (a label text and a short body text) or a table for label/value data"
+            return "node $id (text) is ${markdown.codePointCount(0, markdown.length)} characters; keep a text to a few lines (at most $CARD_TEXT_MAX): split it into a listItem per item, facts for label/value data, or short sections"
         }
         val actionId = ((n["action"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content.orEmpty()
-        if (n.str("type") == "button" && "copy" !in n && (LINK_LABEL.containsMatchIn(n.str("label").orEmpty()) || LINK_ACTION.containsMatchIn(actionId))) {
-            return "node $id (button) \"${n.str("label")}\" is a link, but a button cannot open a URL; put the link inline in the text where it belongs, as [name](url)"
+        if (n.str("type") == "button" && "copy" !in n && "url" !in n && (LINK_LABEL.containsMatchIn(n.str("label").orEmpty()) || LINK_ACTION.containsMatchIn(actionId))) {
+            return "node $id (button) \"${n.str("label")}\" is a link but sends an action; make it a link button with \"url\":\"https://...\" and no action"
         }
         val stacked = (n["children"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.filter { types[it] == "button" }
         if (stacked.size >= 2 && n.str("type") != "row") {
@@ -257,14 +262,14 @@ suspend fun editUiCommand(profile: String, conversation: Uuid?, messageId: Strin
 private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <file.json> required")).readBytes()
 
 private const val AGENT_UI_RULES = "Design: plan first: what is the one decision or action, and what are the items? Then map content to nodes: " +
-    "one `title` text at most, at the top; several items get one section each (a column of a `label` text naming the item and a short `body` text), never one markdown wall split by --- rules or headings; " +
-    "items with the same fields, or label/value facts, go in a `table` (2 columns for label/value); links go inline as markdown links, [name](url), in the text they belong to: a button cannot open a URL; " +
-    "a decision is a `select` with an `action`, or a select plus one button that `include`s it; at most $CARD_MAX_BUTTONS buttons, all in ONE `row` at the bottom, exactly one `filled` primary, the rest tonal, outlined or text, destructive for discard or delete; " +
+    "one `title` text at most, at the top; several items get one `listItem` each (title, subtitle, caption, and a trailing link button or badge), consecutive listItems in a column, never one markdown wall split by --- rules or headings; " +
+    "label/value facts go in `facts`; rows with the same several fields in a `table`; a status is a `badge` (tone neutral, primary, success, warning, error); a link is a button with `url` (it opens on the device and sends you nothing), or an inline markdown link [name](url) in prose; never an action button for a link; " +
+    "a decision is a `select` with an `action`, or a select plus one button that `include`s it; at most $CARD_MAX_BUTTONS action buttons, all in ONE `row` at the bottom (link buttons inside listItems don't count), exactly one `filled` primary, the rest tonal, outlined or text, destructive for discard or delete; " +
     "keep each text to a few lines (refused over $CARD_TEXT_MAX characters), body for content, label for item names, caption for metadata, nothing bigger; a nested toned card only for a real highlight or warning; no nested scrolling (a horizontal list is for images); " +
     "the fallback is a complete one-line summary. " +
-    "Mechanics: the tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. " +
-    "Rules: text uses `markdown` (never `text`, which is ignored); a table has `header` (strings) and `rows` (arrays of strings); progress has `value` 0..1 (null while unknown) and a `label`; " +
-    "a button needs a `label` and either an `action` with an `id` or `copy` (text up to 2000 characters the device copies, nothing is sent to you; never both); give an id or code the owner will want to paste a copy button, e.g. {\"type\":\"button\",\"label\":\"Copy id\",\"copy\":\"<text>\"}; " +
+    "Mechanics: the tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect, listItem, facts, badge), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. " +
+    "Rules: text uses `markdown` (never `text`, which is ignored); a table has `header` (strings) and `rows` (arrays of strings); progress has `value` 0..1 (null while unknown) and a `label`; listItem has `title`, optional `subtitle` and `caption`, and `trailing`: the id of one button, badge or chip (not listed as a child anywhere); facts has `items` [{label, value}] (at most 12); badge has `label` and `tone`; " +
+    "a button needs a `label` and exactly one of an `action` with an `id`, a `url` (https only), or `copy` (text up to 2000 characters the device copies, nothing is sent to you); give an id or code the owner will want to paste a copy button, e.g. {\"type\":\"button\",\"label\":\"Copy id\",\"copy\":\"<text>\"}; " +
     "an image's payloadKey must name one of the card's images; a root card's `tone` is ignored, so put a tinted or error block in a nested card; chips are labels, not buttons, so use select or multiSelect for choices; " +
     "multiSelect has options, a value array and min/max, no action of its own, and its picked ids reach you comma-joined through a button's `include`; a tree that shows nothing is refused."
 
@@ -275,26 +280,25 @@ class CardExample(val what: String, val fallback: String, tree: String) {
 // few-shot cards for send_ui, in the tree parameter (Claude Code cuts a tool description at 4096 characters): they beat rules for layout, and a test keeps them valid
 val CARD_EXAMPLES = listOf(
     CardExample("several items and one decision", "3 things need you today: an overdue invoice, a renewal and a review", """{"root":"c","nodes":[
-        {"id":"c","type":"card","children":["h","i1","i2","i3","pick","acts"]},
+        {"id":"c","type":"card","children":["h","items","pick","acts"]},
         {"id":"h","type":"text","style":"title","markdown":"3 things need you today"},
-        {"id":"i1","type":"column","children":["i1h","i1b"]},
-        {"id":"i1h","type":"text","style":"label","markdown":"Invoice 1042 is overdue"},
-        {"id":"i1b","type":"text","markdown":"Due Nov 20, 480 EUR. [Open invoice](https://example.com/inv/1042)"},
-        {"id":"i2","type":"column","children":["i2h","i2b"]},
-        {"id":"i2h","type":"text","style":"label","markdown":"Hosting plan renews Dec 1"},
-        {"id":"i2b","type":"text","markdown":"The price goes up 20%. [Plan details](https://example.com/plan)"},
-        {"id":"i3","type":"column","children":["i3h","i3b"]},
-        {"id":"i3h","type":"text","style":"label","markdown":"Feedback asked on the roadmap"},
-        {"id":"i3b","type":"text","markdown":"A teammate wants comments by Friday. [Read the draft](https://example.com/roadmap)"},
+        {"id":"items","type":"column","children":["i1","i2","i3"]},
+        {"id":"i1","type":"listItem","title":"Invoice 1042 is overdue","subtitle":"480 EUR, due Nov 20","trailing":"l1"},
+        {"id":"l1","type":"button","label":"Open","style":"text","url":"https://example.com/inv/1042"},
+        {"id":"i2","type":"listItem","title":"Hosting plan renews Dec 1","subtitle":"Price goes up 20%","trailing":"l2"},
+        {"id":"l2","type":"button","label":"Plan","style":"text","url":"https://example.com/plan"},
+        {"id":"i3","type":"listItem","title":"Roadmap feedback","subtitle":"Comments wanted by Friday","trailing":"b3"},
+        {"id":"b3","type":"badge","label":"Due Fri","tone":"warning"},
         {"id":"pick","type":"select","label":"Do first","options":[{"id":"inv","label":"Invoice"},{"id":"plan","label":"Renewal"},{"id":"road","label":"Roadmap"}]},
         {"id":"acts","type":"row","children":["done"]},
         {"id":"done","type":"button","label":"Done","style":"filled","action":{"id":"done","include":["pick"]}}
     ]}"""),
     CardExample("a status report", "Site migration: 3 of 5 steps done, link check running", """{"root":"c","nodes":[
-        {"id":"c","type":"card","children":["h","p","t","note"]},
+        {"id":"c","type":"card","children":["h","st","p","f","note"]},
         {"id":"h","type":"text","style":"title","markdown":"Site migration"},
+        {"id":"st","type":"badge","label":"Running","tone":"primary"},
         {"id":"p","type":"progress","value":0.6,"label":"3 of 5 steps"},
-        {"id":"t","type":"table","header":["Step","Status"],"rows":[["Export data","Done"],["Copy files","Done"],["Update DNS","Done"],["Check links","Running"],["Switch traffic","Waiting"]]},
+        {"id":"f","type":"facts","items":[{"label":"Done","value":"Export, copy files, DNS"},{"label":"Now","value":"Checking links"},{"label":"Next","value":"Switch traffic"}]},
         {"id":"note","type":"card","tone":"secondary","children":["n"]},
         {"id":"n","type":"text","markdown":"12 pages still point at the old domain; I'll fix them before the switch."}
     ]}"""),

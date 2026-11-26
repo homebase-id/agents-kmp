@@ -5,12 +5,15 @@ import dev.onvoid.webrtc.media.audio.CustomAudioSource
 import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule
 import id.homebase.api.client.eventbus.EventBus
 import id.homebase.api.client.liverelay.LiveRelayProvider
+import id.homebase.api.client.calling.CallIceServer
 import id.homebase.api.client.websockets.StunUrlStore
 import id.homebase.api.common.OdinId
 import id.homebase.chat.services.calling.CallDirection
 import id.homebase.chat.services.calling.CallEndReason
 import id.homebase.chat.services.calling.CallEngine
 import id.homebase.chat.services.calling.CallEngineFactory
+import id.homebase.chat.services.calling.CallIceServers
+import id.homebase.chat.services.calling.RingbackTone
 import id.homebase.chat.services.calling.CallPhase
 import id.homebase.chat.services.calling.CallService
 import id.homebase.chat.services.calling.CallSession
@@ -38,6 +41,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asSharedFlow
@@ -192,7 +196,7 @@ class RemoteAudio : AudioTrackSink {
 private class CountedEngine(private val inner: CallEngine, private val open: MutableStateFlow<Int>) : CallEngine by inner {
     private val closed = AtomicBoolean()
 
-    override fun close() {
+    override suspend fun close() {
         try {
             inner.close()
         } finally {
@@ -208,6 +212,21 @@ fun headlessEngineFactory(player: PcmPlayer, remote: RemoteAudio, open: MutableS
     )
     open.update { n -> n + 1 }
     CountedEngine(engine, open)
+}
+
+// Only the handshake's STUN URLs, read as each engine is built, as before chat-kmp asked its server for TURN logins:
+// reuseForMs = 0 re-reads them when the engine is built, and fromServer = false keeps an ICE restart on the servers it had.
+internal fun handshakeStun(urls: StateFlow<List<String>>): suspend (String) -> CallIceServers = {
+    val stun = urls.value.ifEmpty { withTimeoutOrNull(STUN_WAIT_MS) { urls.first { it.isNotEmpty() } } ?: emptyList() }
+    CallIceServers(if (stun.isEmpty()) emptyList() else listOf(CallIceServer(stun)), reuseForMs = 0, fromServer = false)
+}
+
+private const val STUN_WAIT_MS = 3_000L
+
+// Headless: there is no speaker for the caller's ringback tone.
+private object SilentRingback : RingbackTone {
+    override fun start() {}
+    override fun stop() {}
 }
 
 fun callOutcomeFor(reason: CallEndReason): CallOutcome = when (reason) {
@@ -371,7 +390,8 @@ class AgentCalls(
             }
         },
         engineFactory = headlessEngineFactory(player, remote, openEngines),
-        stunUrls = StunUrlStore(eventBus, session.credentials.credentialsFlow.map { it?.domain?.domainName }, scope),
+        iceServers = handshakeStun(StunUrlStore(eventBus, session.credentials.credentialsFlow.map { it?.domain?.domainName }, scope).urls),
+        ringback = SilentRingback,
         scope = scope,
         recordEvent = { peer, event ->
             val conversation = config.allowlist.directWith(session.identity, OdinId(peer)) ?: error("no 1:1 with $peer to log the call in")

@@ -7,10 +7,9 @@ import id.homebase.api.client.drives.files.ThumbnailFile
 import id.homebase.api.client.drives.upload.EmbeddedThumb
 import id.homebase.api.file.FileOperationsProvider
 import id.homebase.api.image.ImageSize
-import id.homebase.api.image.getRevisedThumbs
 import id.homebase.api.image.readJpegExifOrientation
-import id.homebase.api.lib.image.ImageFormatDetector
-import id.homebase.api.image.standardThumbSizes
+import id.homebase.api.image.ThumbnailInstruction
+import id.homebase.api.file.contentTypeFromBytes
 import id.homebase.chat.services.ChatProtocol
 import id.homebase.chat.services.builder.AttachmentInput
 import id.homebase.chat.services.builder.MessageAttachmentBuilder
@@ -122,7 +121,7 @@ private val DECODABLE = setOf(PNG, JPEG, GIF)
 class DecodedImage(val image: BufferedImage, val contentType: String)
 
 fun decodeImage(bytes: ByteArray): DecodedImage? {
-    val type = ImageFormatDetector.detectFormat(bytes).takeIf { it in DECODABLE } ?: return null
+    val type = contentTypeFromBytes(bytes).takeIf { it in DECODABLE } ?: return null
     val image = runCatching { ImageIO.read(ByteArrayInputStream(bytes)) }.getOrNull() ?: return null
     if (image.width <= 0 || image.height <= 0) return null
     return DecodedImage(image, type)
@@ -237,6 +236,25 @@ fun imageThumbs(decoded: DecodedImage, payloadKey: String): ImageThumbs {
         }
     }
     return ImageThumbs(tiny, thumbs)
+}
+
+// chat-kmp's thumbnail ladder before its one-size-table media plan (ca69a0e32), kept so the agent's thumbs don't change.
+internal val standardThumbSizes = listOf(
+    ThumbnailInstruction(quality = 84, maxPixelDimension = 320, maxBytes = 26 * 1024),
+    ThumbnailInstruction(quality = 84, maxPixelDimension = 640, maxBytes = 102 * 1024),
+)
+
+internal fun getRevisedThumbs(sourceSize: ImageSize, thumbs: List<ThumbnailInstruction>): List<ThumbnailInstruction> {
+    val sourceMax = maxOf(sourceSize.pixelWidth, sourceSize.pixelHeight)
+    val thresholdMin = Math.round(90 * sourceMax / 100.0).toInt()
+    val thresholdMax = Math.round(110 * sourceMax / 100.0).toInt()
+    val kept = thumbs.filter { it.maxPixelDimension <= sourceMax && (it.maxPixelDimension < thresholdMin || it.maxPixelDimension > thresholdMax) }.toMutableList()
+    if (kept.size < thumbs.size) {
+        val nearest = thumbs.minByOrNull { Math.abs(it.maxPixelDimension - sourceMax) }
+        val maxBytes = nearest?.let { Math.round(it.maxBytes * (sourceMax.toDouble() / it.maxPixelDimension)).toInt().coerceIn(10 * 1024, 1024 * 1024) } ?: (300 * 1024)
+        kept += ThumbnailInstruction(quality = if (sourceMax <= 640) 84 else 76, maxPixelDimension = sourceMax, maxBytes = maxBytes)
+    }
+    return kept.sortedBy { it.maxPixelDimension }
 }
 
 fun payloadKeyFor(index: Int) = "${ChatProtocol.PAYLOAD_KEY_MESSAGE_WEB}$index"

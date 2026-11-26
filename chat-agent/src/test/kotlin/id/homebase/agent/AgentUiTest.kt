@@ -74,9 +74,9 @@ class AgentUiTest {
         val fake = Fake()
         val dup = toolSendUi(fake, args("tree" to """{"root":"a","nodes":[{"id":"a","type":"text","markdown":"x"},{"id":"a","type":"text","markdown":"y"}]}""", "fallback" to "x"))
         assertTrue(dup.isError)
-        assertEquals("refused: tree is invalid: duplicate id", dup.text)
+        assertEquals("refused: tree is invalid: duplicate node id 'a'", dup.text)
         val noRoot = toolSendUi(fake, args("tree" to """{"root":"zz","nodes":[]}""", "fallback" to "x"))
-        assertEquals("refused: tree is invalid: root missing", noRoot.text)
+        assertEquals("refused: tree is invalid: root 'zz' is not in nodes", noRoot.text)
         assertTrue(toolSendUi(fake, args("tree" to tree)).isError)
         assertTrue(fake.sent.isEmpty())
     }
@@ -123,11 +123,11 @@ class AgentUiTest {
         fun refusal(children: String, nodes: String) = runBlocking {
             toolSendUi(fake, args("tree" to """{"root":"c","nodes":[{"id":"c","type":"card","children":[$children]},$nodes]}""", "fallback" to "x")).text
         }
-        assertEquals("refused: card design: the card has 4 buttons (a, b, c2, d); keep at most 3 actions in one row at the bottom, turn a choice into a select and links into inline markdown links",
+        assertEquals("refused: card design: the card has 4 action buttons (a, b, c2, d); keep at most 3 actions in one row at the bottom, turn a choice into a select and links into url buttons",
             refusal("\"r\"", """{"id":"r","type":"row","children":["a","b","c2","d"]},${btn("a")},${btn("b")},${btn("c2")},{"id":"d","type":"button","label":"Copy","copy":"x"}"""))
         assertTrue(refusal("\"t\"", """{"id":"t","type":"text","markdown":"${"a".repeat(701)}"}""")
-            .startsWith("refused: card design: node t (text) is 701 characters; keep a text to a few lines (at most 700): split it into one section per item"))
-        val link = "refused: card design: node b (button) \"%s\" is a link, but a button cannot open a URL; put the link inline in the text where it belongs, as [name](url)"
+            .startsWith("refused: card design: node t (text) is 701 characters; keep a text to a few lines (at most 700): split it into a listItem per item"))
+        val link = "refused: card design: node b (button) \"%s\" is a link but sends an action; make it a link button with \"url\":\"https://...\" and no action"
         assertEquals(link.format("Invoice link"), refusal("\"b\"", btn("b", "Invoice link")))
         assertEquals(link.format("https://example.com"), refusal("\"b\"", btn("b", "https://example.com")))
         assertEquals(link.format("Invoice"), refusal("\"b\"", btn("b", "Invoice", "open_link.1042")))
@@ -137,6 +137,10 @@ class AgentUiTest {
         assertFalse(refusal("\"b\"", """{"id":"b","type":"button","label":"Copy link","copy":"https://example.com"}""").startsWith("refused"))
         assertFalse(refusal("\"a\"", btn("a", "Unlinked")).startsWith("refused"))
         assertFalse(refusal("\"r\"", """{"id":"r","type":"row","children":["a","b"]},${btn("a")},${btn("b")}""").startsWith("refused"))
+        // link buttons in list items don't count as actions: 4 linked items plus 3 actions pass
+        val items = (1..4).joinToString(",") { """{"id":"i$it","type":"listItem","title":"Item $it","trailing":"l$it"},{"id":"l$it","type":"button","label":"Open link","url":"https://example.com/$it"}""" }
+        assertFalse(refusal("\"col\",\"r\"", """{"id":"col","type":"column","children":["i1","i2","i3","i4"]},$items,{"id":"r","type":"row","children":["a","b","c2"]},${btn("a")},${btn("b")},${btn("c2")}""").startsWith("refused"))
+        assertEquals("refused: tree is invalid: node u (button) url must be an https:// link", refusal("\"u\"", """{"id":"u","type":"button","label":"Open","url":"http://example.com"}"""))
     }
 
     @Test

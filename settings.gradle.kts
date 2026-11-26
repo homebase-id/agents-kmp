@@ -47,6 +47,8 @@ listOf(
     "homebase-common",
     "homebase-upload",
     "homebase-notifshared",
+    "homebase-imageresize",
+    "homebase-blake3",
     "image-editor-core",
     "image-editor-ui",
 ).forEach { name ->

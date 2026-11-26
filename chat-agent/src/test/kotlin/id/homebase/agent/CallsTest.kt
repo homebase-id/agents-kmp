@@ -167,6 +167,17 @@ class CallsTest {
     }
 
     @Test
+    fun iceServersAreTheHandshakeStunOnlyAndNeverReplacedOnRestart() = runBlocking {
+        val urls = MutableStateFlow(listOf("stun:a.example:3478", "stun:b.example:3478"))
+        val ice = handshakeStun(urls)("frodo.example")
+        assertEquals(listOf(id.homebase.api.client.calling.CallIceServer(listOf("stun:a.example:3478", "stun:b.example:3478"))), ice.servers)
+        assertEquals(0L, ice.reuseForMs)
+        assertTrue(!ice.fromServer && !ice.hasLogin)
+        urls.value = emptyList()
+        assertTrue(handshakeStun(urls)("frodo.example").servers.isEmpty())
+    }
+
+    @Test
     fun pacerPushesTenMillisecondFramesAndSilenceWhenIdle() = runBlocking {
         val pushed = ArrayList<ByteArray>()
         val pacer = PcmPacer(CALL_SAMPLE_RATE) { pushed += it }

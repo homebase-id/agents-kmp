@@ -40,6 +40,9 @@ private fun linkDescriptor(preview: LinkPreview, hasImage: Boolean, maxTextLen: 
     ),
 )
 
+// The server's descriptor limit; chat-kmp dropped its constant (926182a17) for the app's own preview builder.
+private const val MAX_DESCRIPTOR_CONTENT_LENGTH = 1024
+
 // javax.imageio tiny thumb: the app's createThumbnails needs Skia
 suspend fun buildLinkPreviewBundle(preview: LinkPreview, fileOps: FileOperationsProvider): PayloadBundle {
     val imageUrl = preview.imageUrl
@@ -51,7 +54,7 @@ suspend fun buildLinkPreviewBundle(preview: LinkPreview, fileOps: FileOperations
     val tiny: EmbeddedThumb? = decodeImage(imageBytes)?.let { runCatching { tinyThumb(it.image) }.getOrNull() }
     val hasImage = tiny != null
     var descriptor = linkDescriptor(preview, hasImage, null)
-    if (descriptor.encodeToByteArray().size > ChatProtocol.MaxDescriptorContentLength) descriptor = linkDescriptor(preview, hasImage, 100)
+    if (descriptor.encodeToByteArray().size > MAX_DESCRIPTOR_CONTENT_LENGTH) descriptor = linkDescriptor(preview, hasImage, 100)
     val mimeType = if (hasImage && imageUrl != null) imageUrl.substringAfter("data:").substringBefore(";") else "application/octet-stream"
     val path = fileOps.writeBytesToTempFile(bytes = if (hasImage) imageBytes else byteArrayOf(0x00), prefix = "link_preview", suffix = ".dat")
     return PayloadBundle(

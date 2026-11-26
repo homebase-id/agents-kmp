@@ -100,17 +100,23 @@ class PcmPacer(sampleRate: Int, private val push: (ByteArray) -> Unit) {
 
     val idle get() = synchronized(queue) { queue.isEmpty() }
 
+    // a frame is filled from as many queued items as it takes (streamed chunks are any size); only an empty queue pads with silence
     fun tick() {
         val finished = ArrayList<CompletableDeferred<Unit>>()
         val frame = synchronized(queue) {
-            val head = queue.firstOrNull() ?: return@synchronized silence
+            if (queue.isEmpty()) return@synchronized silence
             val out = ByteArray(frameBytes)
-            val n = minOf(frameBytes, head.pcm.size - head.offset)
-            System.arraycopy(head.pcm, head.offset, out, 0, n)
-            head.offset += n
-            if (head.offset >= head.pcm.size) {
-                queue.removeFirst()
-                finished += head.done
+            var filled = 0
+            while (filled < frameBytes) {
+                val head = queue.firstOrNull() ?: break
+                val n = minOf(frameBytes - filled, head.pcm.size - head.offset)
+                System.arraycopy(head.pcm, head.offset, out, filled, n)
+                head.offset += n
+                filled += n
+                if (head.offset >= head.pcm.size) {
+                    queue.removeFirst()
+                    finished += head.done
+                }
             }
             out
         }
@@ -141,6 +147,19 @@ class PcmPlayer(private val sampleRate: Int = CALL_SAMPLE_RATE) : CallAudioOut {
             done.await()
         } catch (e: CancellationException) {
             pacer.cancel(done)
+            throw e
+        }
+    }
+
+    // chunks are queued as they arrive, so they play gapless; returns when the last one has played
+    override suspend fun play(chunks: Flow<ByteArray>) {
+        if (closed) return
+        val queued = ArrayList<CompletableDeferred<Unit>>()
+        try {
+            chunks.collect { if (!closed) queued += pacer.enqueue(it) }
+            queued.lastOrNull()?.await()
+        } catch (e: CancellationException) {
+            queued.forEach(pacer::cancel)
             throw e
         }
     }
@@ -420,7 +439,10 @@ class AgentCalls(
         converse = { peer -> if (config.callConverse) converse(peer, null) },
         single = single,
     )
-    private val callSynth: suspend (String) -> ByteArray? = { text -> callSpeaker(text)?.let { decode(ffmpeg, it) } }
+    private val scriptStream = wholePcmStream { text -> callSpeaker(text)?.let { decode(ffmpeg, it) } }
+    // callTtsUrl= streams each sentence from the speech server, with the callTts= script as its fallback
+    private val callStream: PcmStream = config.callTtsUrl?.let { speechServerTts(it, config.callTtsVoice, config.speechToken, scriptStream, log) } ?: scriptStream
+    private val callSynth: suspend (String) -> ByteArray? = { text -> callStream.whole(text) }
     private val greeting = "${config.nickname.replaceFirstChar { it.uppercase() }} here."
 
     private suspend fun converse(peer: OdinId, opening: String?) {
@@ -428,7 +450,7 @@ class AgentCalls(
         val brain = h.openBrain(peer)
         val loop = CallTurnLoop(
             peer = peer.toString(), nickname = config.nickname, frames = remote.frames, audio = player,
-            transcribe = h.transcribe, brain = brain::ask, speak = callSynth, command = { h.command(peer, it) },
+            transcribe = h.transcribe, brain = brain::ask, speak = callSynth, speakStream = callStream, command = { h.command(peer, it) },
             postNotes = { h.notes(peer, it) }, summarize = { h.summarize(peer, it) }, hangup = service::hangup,
             fillerText = config.callFiller, maxMinutes = config.callMaxMinutes, persona = config.persona, log = log,
         )

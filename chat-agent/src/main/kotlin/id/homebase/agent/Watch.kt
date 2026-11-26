@@ -129,7 +129,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         val callBrain = config.callBrain ?: operatorBrain
         val ownerChat = { peer: OdinId -> config.allowlist.directWith(session.identity, peer) }
         agentCalls.hooks = CallHooks(
-            transcribe = callTranscriber(transcribeCommand, config.callTranscribe, whisperServer, ::log),
+            transcribe = callTranscriber(transcribeCommand, config.callTranscribe, whisperServer, ::log, config.speechToken),
             openBrain = { peer ->
                 val lease = ownerChat(peer)?.let { chatTools?.lease(it, Tier.OPERATOR, peer, timeoutMs = config.callMaxMinutes * 60_000L) }
                 openLiveBrain(Brain(callBrain), config.operatorCwd, lease, config.operatorGroup, ::log)

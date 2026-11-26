@@ -32,6 +32,7 @@ fun whisperServerTranscriber(
     fallback: Transcriber,
     log: (String) -> Unit,
     onDown: () -> Unit = {},
+    token: SpeechToken? = null,
     timeoutMs: Long = CALL_TRANSCRIBE_TIMEOUT_MS,
     client: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build(),
 ): Transcriber {
@@ -43,6 +44,7 @@ fun whisperServerTranscriber(
             val body = multipart(boundary, wav, name, mapOf("response_format" to "text", "temperature" to "0.0"))
             val request = HttpRequest.newBuilder(inference).timeout(Duration.ofMillis(timeoutMs))
                 .header("Content-Type", "multipart/form-data; boundary=$boundary")
+                .apply { token?.let { header("Authorization", it.header) } }
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build()
             val response = client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await()
             check(response.statusCode() == 200) { "HTTP ${response.statusCode()}: ${response.body().take(200)}" }
@@ -113,8 +115,8 @@ class WhisperServerProcess(
 }
 
 /** The transcriber live calls use: the warm server when `callTranscribe=` is set, else (and as its fallback) the script. */
-fun callTranscriber(script: String, url: URI?, server: WhisperServerProcess?, log: (String) -> Unit): Transcriber {
+fun callTranscriber(script: String, url: URI?, server: WhisperServerProcess?, log: (String) -> Unit, token: SpeechToken? = null): Transcriber {
     val shell = shellTranscriber(script, log, emptyOk = true)
-    val inner = if (url == null) shell else whisperServerTranscriber(url, shell, log, onDown = { server?.ensure() })
+    val inner = if (url == null) shell else whisperServerTranscriber(url, shell, log, onDown = { server?.ensure() }, token = token)
     return timedCallTranscriber(inner, log)
 }

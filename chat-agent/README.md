@@ -148,6 +148,9 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | callTts | command for live call speech, same contract as `tts=` (`<cmd> "<text file>" "<out file>"`, m4a out; `speak.sh` works). Default: the `tts=` command. A live conversation needs a fast engine here, see Choosing a fast callTts engine; 30 s limit per sentence | `tts` |
 | callTranscribe | base URL of a warm whisper.cpp `whisper-server` for live call speech, e.g. `http://127.0.0.1:8178`: each utterance's 16 kHz WAV is posted to `/inference` (no ffmpeg, no temp file, model loaded once). If the server fails, that utterance and the next ones go to `transcribe=` until it answers again (logged once each way). Unset = `transcribe=` per utterance. Ignored when calls are off | none |
 | callTranscribeServer | command that runs the server, started as `<cmd> <port>` (port from `callTranscribe`) when the watcher starts, again when it is found down and has exited (at most every 30 s), stopped with the agent; output in `logs/whisper-server.log`. `scripts/whisper-server.sh` does this with the same `WHISPER_*` knobs as `transcribe.sh`. Unset = you run the server yourself | none |
+| callTtsUrl | base URL of the G14 speech server for live call speech, e.g. `http://speech.local:8790`: each sentence is posted to `/speak` (`{"text","voice"}`) and its s16le mono PCM (rate from `X-Sample-Rate`, 24 kHz) is resampled to 48 kHz and played chunk by chunk as it arrives, so playback starts on the first chunk (no file, no ffmpeg); the greeting, filler and spoken command answers use it too. Barge-in closes the response, which aborts the request. A sentence the server fails before any audio (connect 1 s, 3 s without data, HTTP error, empty body) is spoken with `callTts=`; while it is down the server is tried again at most every 30 s; logged once each way. Unset = `callTts=` per sentence. Ignored when calls are off | none |
+| callTtsVoice | voice for `callTtsUrl` (a Pocket TTS preset such as `george`, `alba`, `jane`) | the server's (`george`) |
+| speechToken | path of a file holding the speech server's bearer token (`~` expands), read once at start and trimmed; sent as `Authorization: Bearer` to `callTtsUrl` and `callTranscribe`. Never logged. A missing or empty file warns and requests go without it | none |
 | scheduleBrain | command for scheduled jobs, same contract as `operatorBrain`; use it to run them at a different `--effort` or model. Default: `operatorBrain` | `operatorBrain` |
 | callBrain | command for live call turns and the call notes, same contract as `operatorBrain` (`{mcp}`, `{session}`); use it to run a faster model on calls than for jobs. Default: `operatorBrain` | `operatorBrain` |
 | callFiller | text played once while a reply is being made (synthesized once at call start, kept in memory only) | `Hang on.` |
@@ -403,8 +406,8 @@ deleted) when that is unset or down; each logs `call transcribed N chars in M ms
 - the reply is spoken while Claude writes it: text deltas (`stream_event` / `content_block_delta` / `text_delta`) are cut into sentences
   (at . ! ? followed by a space, or a newline; not after Dr., Mr., e.g. and the like or an initial, not inside 3.5 or a URL; pieces
   under 12 characters merge with the next; the first piece of a reply is also cut at a clause end, a , ; : or em/en dash followed
-  by a space, once it has 20 characters, so speech starts before the first sentence is done; never inside 1,000 or 3:30), each sentence goes to `callTts=` (the next one is synthesized while this one plays, one
-  waiting at most) and is played in order. A CLI that sends no partials still gets its whole result spoken sentence by sentence.
+  by a space, once it has 20 characters, so speech starts before the first sentence is done; never inside 1,000 or 3:30), each sentence goes to `callTtsUrl=` or `callTts=` (the next one is synthesized while this one plays, one
+  waiting at most) and is played in order, from its first streamed chunk. A CLI that sends no partials still gets its whole result spoken sentence by sentence.
   Markdown is stripped per sentence, `PASS`/`NO_REPLY` are never spoken, and sentences past 300 characters a turn are dropped. If no
   sentence is queued after 1.5 s the `callFiller` is played once;
 - `GOODBYE` anywhere in the reply (even split across deltas) is spoken, then the bot hangs up. The owner talking while the bot speaks,
@@ -419,7 +422,7 @@ only trace in `agent.log` is length-only lines (`call heard 23 chars in 1840 ms`
 Latency per turn is segment end (about 0.3 s for a finished sentence, up to 1.6 s otherwise) + transcribe + time to the first sentence + `callTts` of that sentence; one real call took
 11.5 s a turn before the call brain kept one process, and 19.5 s of silence with one process but the whole 231-character reply
 synthesized before playing (brain 3.4 s, `callTts` 14.1 s). Each turn logs `call heard ... transcribed in N ms`, `call first text N ms`,
-`call first sentence cut N ms`, `call first sentence N ms` (first audio queued), `call tts <chars> chars in N ms` per sentence,
+`call first sentence cut N ms`, `call first sentence N ms` (first audio queued), `call tts <chars> chars first audio N ms total N ms` per sentence,
 `call sentence gap N ms` and `call brain N ms` (to the result), each counted from the transcript. Measured on the G14 (load average 13 to 15, so
 pessimistic):
 
@@ -433,6 +436,18 @@ pessimistic):
 
 A live conversation therefore does not work with KittenTTS 2 as `callTts`: each sentence would take over a minute and the 30 s limit
 fails it, 3 failures in a row end the call. Outbound urgent calls still work because their message is synthesized before dialing.
+
+#### The G14 speech server
+
+The G14 runs one GPU speech server for every agent (Pocket TTS and whisper small, see voice-lab `docs/speech-server.md`). In agent.conf:
+
+    callTtsUrl=http://speech.local:8790
+    callTtsVoice=george
+    callTranscribe=http://speech.local:8790
+    speechToken=/path/to/speech-token
+
+with the token file copied from the G14 (`~/speech-server/token`, mode 600) and no `callTranscribeServer=`. Keep `callTts=` and
+`transcribe=` set to local engines: they take over per sentence and per utterance when the G14 is off or unreachable.
 
 #### Choosing a fast callTts engine
 

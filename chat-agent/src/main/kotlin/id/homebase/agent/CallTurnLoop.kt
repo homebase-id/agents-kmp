@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +36,8 @@ enum class CallEnd { GOODBYE, MAX_MINUTES, FAILURES }
 
 interface CallAudioOut {
     suspend fun play(pcm: ByteArray)
+    // one sentence as it streams in, played back to back
+    suspend fun play(chunks: Flow<ByteArray>) = chunks.collect { play(it) }
     fun flush()
 }
 
@@ -132,6 +135,8 @@ class CallTurnLoop(
     // fresh process, then only utterances
     private val brain: suspend (String, String, suspend (String) -> Unit) -> BrainOutcome,
     private val speak: suspend (String) -> ByteArray?,
+    // a reply's sentences, chunk by chunk as they are synthesized; null = each sentence through speak as one chunk
+    speakStream: PcmStream? = null,
     private val command: suspend (OperatorCommand) -> String?,
     private val postNotes: suspend (String) -> Unit,
     private val summarize: suspend (String) -> BrainOutcome = { brain(it, it) {} },
@@ -146,6 +151,7 @@ class CallTurnLoop(
 ) {
     private class Turn(val owner: Boolean, val text: String)
 
+    private val stream: PcmStream = speakStream ?: wholePcmStream(speak)
     private val turns = ArrayList<Turn>()
     private val failures = AtomicInteger()
     @Volatile private var reply: Job? = null
@@ -201,6 +207,15 @@ class CallTurnLoop(
         null
     }
 
+    private suspend fun streamQuietly(text: String, emit: (ByteArray) -> Unit): Boolean = try {
+        stream(text, emit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("call speak failed: ${e.message}")
+        false
+    }
+
     private suspend fun say(text: String): Boolean {
         val pcm = speakQuietly(text)
         if (pcm == null) return false
@@ -212,6 +227,15 @@ class CallTurnLoop(
         playing.incrementAndGet()
         try {
             audio.play(pcm)
+        } finally {
+            playing.decrementAndGet()
+        }
+    }
+
+    private suspend fun play(chunks: Flow<ByteArray>) {
+        playing.incrementAndGet()
+        try {
+            audio.play(chunks)
         } finally {
             playing.decrementAndGet()
         }
@@ -260,7 +284,7 @@ class CallTurnLoop(
     }
 
     // The reply is spoken sentence by sentence while Claude writes it: each finished sentence is synthesized (the next one while this one
-    // plays, at most one waiting) and played in order. From the first sentence queued to the last played the bot counts as speaking, so
+    // plays, at most one waiting) and played in order, each from its first chunk while the rest streams in. From the first sentence queued to the last played the bot counts as speaking, so
     // an onset in a gap between sentences barges in too. Barge-in cancels this whole scope: the brain turn, synthesis, the queue and
     // playback; only the sentences actually played go into the call history.
     private suspend fun think(text: String, ended: CompletableDeferred<CallEnd>) {
@@ -280,7 +304,7 @@ class CallTurnLoop(
         var speaking = false
         try {
             coroutineScope {
-                val pcms = Channel<Pair<String, ByteArray>>(1)
+                val pcms = Channel<Pair<String, Channel<ByteArray>>>(1)
 
                 fun queue(sentence: String) {
                     if (budget <= 0) return
@@ -300,17 +324,25 @@ class CallTurnLoop(
 
                 launch {
                     for (sentence in sentences) {
+                        val chunks = Channel<ByteArray>(Channel.UNLIMITED)
+                        pcms.send(sentence to chunks)
                         val t = System.nanoTime()
-                        val pcm = speakQuietly(sentence)
-                        log("call tts ${sentence.length} chars in ${elapsedMs(t)} ms${if (pcm == null) " (failed)" else ""}")
-                        if (pcm == null) unspoken.incrementAndGet() else pcms.send(sentence to pcm)
+                        var first = -1L
+                        val ok = try {
+                            streamQuietly(sentence) { if (first < 0) first = elapsedMs(t); chunks.trySend(it) }
+                        } finally {
+                            chunks.close()
+                        }
+                        log("call tts ${sentence.length} chars first audio ${first.coerceAtLeast(0)} ms total ${elapsedMs(t)} ms${if (!ok) " (failed)" else ""}")
                     }
                     pcms.close()
                 }
                 launch {
-                    for ((sentence, pcm) in pcms) voice.withLock {
+                    for ((sentence, chunks) in pcms) voice.withLock {
+                        val head = chunks.receiveCatching().getOrNull()
+                        if (head == null) { unspoken.incrementAndGet(); return@withLock }
                         if (played.get() == 0) log("call first sentence ${elapsedMs(heard)} ms") else log("call sentence gap ${elapsedMs(lastEnd)} ms")
-                        play(pcm)
+                        play(flow { emit(head); for (chunk in chunks) emit(chunk) })
                         lastEnd = System.nanoTime()
                         played.incrementAndGet()
                         said += sentence

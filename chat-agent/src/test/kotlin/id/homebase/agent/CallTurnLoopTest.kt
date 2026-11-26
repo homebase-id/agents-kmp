@@ -86,6 +86,7 @@ class CallTurnLoopTest {
         val audio: FakeAudio = FakeAudio(),
         val maxMinutes: Int = 15,
         val brainTimeoutMs: Long = CALL_BRAIN_TIMEOUT_MS,
+        val stream: PcmStream? = null,
     ) {
         val frames = Channel<ShortArray>(Channel.UNLIMITED)
         val transcripts = ArrayDeque<String?>()
@@ -106,7 +107,7 @@ class CallTurnLoopTest {
             peer = owner, nickname = "agent", frames = frames.receiveAsFlow(), audio = audio,
             transcribe = { _, _ -> transcripts.removeFirstOrNull() },
             brain = { prompt, _, stream -> prompts += prompt; brainReplies.removeFirstOrNull()?.invoke(stream) ?: BrainOutcome.Output("ok") },
-            speak = { text -> spoken += text; speakResult },
+            speak = { text -> spoken += text; speakResult }, speakStream = stream,
             command = { commands += it; commandReply },
             postNotes = { notes += it },
             hangup = { hangups.incrementAndGet() },
@@ -392,6 +393,49 @@ class CallTurnLoopTest {
         // both played while the brain is still before its result (at 6 s)
         assertEquals(2, rig.audio.played.size)
         assertTrue(testScheduler.currentTime < 6_000)
+        run.cancel()
+    }
+
+    @Test
+    fun aStreamedSentencePlaysItsFirstChunkBeforeSynthesisEnds() = runTest {
+        val finished = CopyOnWriteArrayList<String>()
+        val rig = Rig(stream = { text, emit ->
+            emit(ByteArray(960)); delay(1_000); emit(ByteArray(1_920)); finished += text; true
+        })
+        rig.say("hi"); rig.brain("Hello there, Sam.")
+        val run = start(rig)
+        rig.utterance()
+        runCurrent()
+        assertEquals(listOf(960), rig.audio.played)
+        assertTrue(finished.isEmpty())
+        advanceTimeBy(1_100)
+        assertEquals(listOf(960, 1_920), rig.audio.played)
+        assertEquals(listOf("Hello there, Sam."), finished)
+        run.cancel()
+    }
+
+    @Test
+    fun aBargeInCancelsTheSentenceStillStreaming() = runTest {
+        val streamCancelled = AtomicInteger()
+        val rig = Rig(stream = { text, emit ->
+            if (text == "Four.") { emit(ByteArray(960)); true } else {
+                emit(ByteArray(960))
+                try { delay(10_000) } catch (e: CancellationException) { streamCancelled.incrementAndGet(); throw e }
+                emit(ByteArray(960)); true
+            }
+        })
+        rig.say("tell me a story"); rig.brain("Once upon a time there was a hobbit.")
+        rig.say("what is two plus two"); rig.brain("Four.")
+        val run = start(rig)
+        rig.utterance()
+        advanceTimeBy(1_500)
+        assertEquals(listOf(960), rig.audio.played)
+        rig.voice(800)
+        rig.silence(900)
+        runCurrent()
+        assertEquals(1, streamCancelled.get())
+        assertTrue(rig.audio.flushes.get() >= 1)
+        assertEquals(listOf(960, 960), rig.audio.played)
         run.cancel()
     }
 

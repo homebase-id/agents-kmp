@@ -124,6 +124,11 @@ class AgentConfig(
     // whisper-server base URL for live call speech; null = transcribe= per utterance
     val callTranscribe: java.net.URI? = null,
     val callTranscribeServer: String? = null,
+    // G14 speech server base URL for live call speech (POST /speak, streamed); null = callTts= per sentence
+    val callTtsUrl: java.net.URI? = null,
+    val callTtsVoice: String? = null,
+    // bearer token for the speech server (callTtsUrl and callTranscribe), read once from speechToken=<file>
+    val speechToken: SpeechToken? = null,
     // ponytail: same command contract as operatorBrain; only the model flag usually differs
     val callBrain: String? = null,
     // same contract as operatorBrain, for scheduled jobs (e.g. a different --effort); null = operatorBrain
@@ -277,6 +282,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
     val callsOn = callsMode == "on" && tts != null && parseTransport(str("transport")) != Transport.POLL
     val converseMode = str("callConverse")?.lowercase()
     val callMinutes = int("callMaxMinutes", DEFAULT_CALL_MAX_MINUTES).coerceIn(1, MAX_CALL_MINUTES)
+    val callTtsUrl = parseCallTranscribeUrl(str("callTtsUrl"))
+    val speechTokenFile = path("speechToken")
+    val speechToken = speechTokenFile?.let { runCatching { SpeechToken.read(File(it)) }.getOrNull() }
     val quietText = str("ownerQuietHours")
     val quiet = quietText?.let(::parseQuietHours)
     val notifyOwner = ownerKey?.takeIf { it in operatorSet && it != owner }
@@ -374,6 +382,9 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         callTts = str("callTts") ?: tts,
         callTranscribe = parseCallTranscribeUrl(str("callTranscribe")).takeIf { callsOn },
         callTranscribeServer = str("callTranscribeServer").takeIf { callsOn && parseCallTranscribeUrl(str("callTranscribe")) != null },
+        callTtsUrl = callTtsUrl.takeIf { callsOn },
+        callTtsVoice = parseCallTtsVoice(str("callTtsVoice")).takeIf { callsOn && callTtsUrl != null },
+        speechToken = speechToken.takeIf { callsOn },
         callBrain = str("callBrain"),
         scheduleBrain = str("scheduleBrain"),
         callFiller = str("callFiller") ?: DEFAULT_CALL_FILLER,
@@ -392,6 +403,10 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             "WARNING: callTranscribe is set but calls are off, ignored".takeIf { str("callTranscribe") != null && !callsOn },
             "WARNING: invalid callTranscribe '${str("callTranscribe")}', calls use transcribe= (want a whisper-server URL like http://127.0.0.1:8178)".takeIf { callsOn && str("callTranscribe") != null && parseCallTranscribeUrl(str("callTranscribe")) == null },
             "WARNING: callTranscribeServer needs a valid callTranscribe= URL, ignored".takeIf { callsOn && str("callTranscribeServer") != null && parseCallTranscribeUrl(str("callTranscribe")) == null },
+            "WARNING: callTtsUrl is set but calls are off, ignored".takeIf { str("callTtsUrl") != null && !callsOn },
+            "WARNING: invalid callTtsUrl '${str("callTtsUrl")}', calls use callTts= (want a speech server URL like http://speech.local:8790)".takeIf { callsOn && str("callTtsUrl") != null && callTtsUrl == null },
+            "WARNING: invalid callTtsVoice '${str("callTtsVoice")}', using the server's default voice".takeIf { callsOn && str("callTtsVoice") != null && parseCallTtsVoice(str("callTtsVoice")) == null },
+            "WARNING: speechToken file $speechTokenFile is missing or empty, speech server requests go without a token".takeIf { callsOn && speechTokenFile != null && speechToken == null },
             "WARNING: calls=on without transcribe= and operatorBrain=: the bot can still place calls but declines every incoming one and cannot hear replies".takeIf { callsOn && (str("transcribe") == null || str("operatorBrain") == null) },
             "WARNING: owner=$ownerKey is not in operators, so owner notifications (notify_owner, job results, call escalation) are off".takeIf { ownerKey != null && ownerKey != owner && notifyOwner == null && str("operatorBrain") != null },
             "WARNING: owner=$ownerKey is the bot's own identity, so there is no 1:1 to notify and owner notifications are off".takeIf { ownerKey != null && ownerKey == owner && str("operatorBrain") != null },

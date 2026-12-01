@@ -23,6 +23,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
 const val NOTIFY_TOOL = "notify_owner"
+const val CALL_OWNER_TOOL = "call_owner"
 const val NOTIFY_TEXT_CODEPOINTS = 1500
 const val MAX_NOTIFY_PER_HOUR = 6
 const val DEFAULT_OWNER_CALL_AFTER_MS = 10 * 60_000L
@@ -226,19 +227,35 @@ class OwnerNotifier(
             }
             else -> {
                 drop(e, false)
-                val outcome = try {
-                    caller.call(owner, e.text)
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (x: Exception) {
-                    log("owner call error: ${x.message}")
-                    CallOutcome.FAILED
-                }
-                if (outcome != CallOutcome.UNAVAILABLE) calls.record()
-                log("owner call ${outcome.name.lowercase()}")
-                followUp(outcome, e.text)
+                place(e.text)
             }
         }
+    }
+
+    val canCall get() = caller !== OwnerCaller.None
+
+    // call_owner: dial now in the background, same budget and quiet rule as an urgent escalation; the outcome is texted like one
+    fun callNow(text: String): String? {
+        if (policy.isQuiet(clock()) && !policy.urgentOverridesQuiet) return "quiet hours"
+        if (!calls.allows()) return "daily call limit (${calls.perDay}) reached"
+        scope.launch {
+            callGate.withLock { if (calls.allows()) place(text) else log("owner call skipped: daily call limit (${calls.perDay}) reached") }
+        }
+        return null
+    }
+
+    private suspend fun place(text: String) {
+        val outcome = try {
+            caller.call(owner, text)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (x: Exception) {
+            log("owner call error: ${x.message}")
+            CallOutcome.FAILED
+        }
+        if (outcome != CallOutcome.UNAVAILABLE) calls.record()
+        log("owner call ${outcome.name.lowercase()}")
+        followUp(outcome, text)
     }
 
     private suspend fun followUp(outcome: CallOutcome, text: String) {
@@ -373,6 +390,15 @@ suspend fun toolNotifyOwner(backend: AgentBackend, args: kotlinx.serialization.j
     ToolReply("notified owner (${urgency.name.lowercase()}), message ${r.messageId.toString().take(ID_PREFIX)}$warning")
 }
 
+suspend fun toolCallOwner(backend: AgentBackend, args: kotlinx.serialization.json.JsonObject?): ToolReply = guarded {
+    val notifier = backend.notifier?.takeIf { it.canCall } ?: return@guarded ToolReply("calling is not configured (calls=off)", true)
+    val text = stringArg(args, "text") ?: return@guarded ToolReply("text is empty", true)
+    require(text.codePointCount(0, text.length) <= NOTIFY_TEXT_CODEPOINTS) { "text is longer than $NOTIFY_TEXT_CODEPOINTS characters" }
+    val refused = notifier.callNow(text)
+    if (refused != null) ToolReply("not calling: $refused", true)
+    else ToolReply("calling the owner now; the outcome (answered, missed, declined) will be texted to their chat with you")
+}
+
 fun notifyTools(): List<ToolDef> = listOf(
     ToolDef(
         NOTIFY_TOOL,
@@ -384,4 +410,12 @@ fun notifyTools(): List<ToolDef> = listOf(
         },
         listOf("text"), stdio = false, write = true,
     ) { b, a -> toolNotifyOwner(b, a) },
+    ToolDef(
+        CALL_OWNER_TOOL,
+        "Phone the owner right now with a one-to-one audio call. Use it when they ask you to call them, or when something cannot wait for a text. text is what you say first when they pick up (keep it to a sentence or two); after that the call is a live conversation. Returns at once; the call happens in the background and its outcome is texted to the owner's chat. Shares the daily call limit with urgent escalations.",
+        buildJsonObject {
+            put("text", prop("string", "Your opening line when they answer, at most $NOTIFY_TEXT_CODEPOINTS characters"))
+        },
+        listOf("text"), stdio = false, write = true,
+    ) { b, a -> toolCallOwner(b, a) },
 )

@@ -302,7 +302,7 @@ Container (quadlet): `Volume=%t/agent-tts:/run/agent-tts` and `Environment=TTS_S
 m4a/AAC 48 kHz mono. Without a socket, `TTS_CMD` runs a local synthesizer instead. `TTS_RUN_SECONDS` (default 230) must stay
 below `ttsTimeout`.
 
-## Reaching the owner (`notify_owner`, job notices, call escalation)
+## Reaching the owner (`notify_owner`, `call_owner`, job notices, call escalation)
 
 Set `owner=<odinId>` and list the same id in `operators`, with an `operatorBrain`. The bot then finds its 1:1 chat with that
 person (a direct conversation whose members are exactly the bot and the owner; never note-to-self, which is the bot's own).
@@ -319,6 +319,9 @@ With no such chat it logs `owner has no 1:1 with the bot` and the tool returns a
   the owner in that chat also cancels it; read receipts are not used. Escalations survive a restart (an overdue one waits a minute
   first so replies sent while the bot was down are read) and are dropped after 24 h. The call itself sits behind `OwnerCaller`; the
   default does nothing and reports `unavailable`, which does not use the daily budget.
+- Operator brain tool `call_owner(text)`: phones the owner now instead of waiting for an escalation, with `text` (up to 1500
+  characters) as the opening line. It returns at once and dials in the background, shares `maxOwnerCallsPerDay` and the
+  `urgentOverridesQuiet` quiet-hours rule with escalation, texts the outcome the same way, and is not offered when calls are off.
 - Operator jobs in conversations the owner is not in notify the owner when they fail or take at least `notifyJobsAfter` (`INFO`,
   failures `ATTENTION`); the owner already sees jobs in their own chats and groups. A scheduled run that fails always notifies. A job dropped by a restart is relayed too.
 - The operator prompt tells the brain to use `attention` when it is blocked on a decision only the owner can make, and `urgent` only

@@ -50,7 +50,7 @@ private val LEASE_KEY = AttributeKey<ToolRun>("chat-agent-run")
 
 private val READ_TOOLS = setOf("read_messages", "get_message", "search_messages", "get_conversation")
 private val LOCKED_TOOLS = READ_TOOLS + setOf("send_message", "send_file", "react", "unreact", "vote_poll", "vote_groodle") + TYPED_SEND_TOOLS
-private val OPERATOR_TOOLS = LOCKED_TOOLS + setOf("edit_message", "delete_message", "get_thread", "get_attachments") + AGENT_UI_TOOLS + MEDIA_SEND_TOOLS + SCHEDULE_TOOL_NAMES + APPROVAL_TOOL_NAMES + NOTIFY_TOOL
+private val OPERATOR_TOOLS = LOCKED_TOOLS + setOf("edit_message", "delete_message", "get_thread", "get_attachments") + AGENT_UI_TOOLS + MEDIA_SEND_TOOLS + SCHEDULE_TOOL_NAMES + APPROVAL_TOOL_NAMES + NOTIFY_TOOL + CALL_OWNER_TOOL
 
 // tell_peer exists only for the operator tier, and only when peers= lists someone
 fun chatToolNames(tier: Tier, voice: Boolean = false, peers: Boolean = false): Set<String> =
@@ -305,7 +305,7 @@ class ChatTools(private val server: ChatToolServer, private val config: AgentCon
             RunScope(conversation, tier, sender),
             WatcherBackend(session, config, allowlist, previews, schedules?.takeIf { tier == Tier.OPERATOR }?.let { ScheduleScope(it, conversation, (sender ?: session.identity).toString()) }, voice, notifier?.takeIf { tier == Tier.OPERATOR }, conversation,
                 approvals?.takeIf { tier == Tier.OPERATOR }?.let { ApprovalScope(it, conversation, (sender ?: session.identity).toString()) }, peers?.takeIf { tier == Tier.OPERATOR }, visible),
-            chatToolNames(tier, voice != null, peers = peers != null && peers.peers.isNotEmpty()).let { if (notifier == null) it - NOTIFY_TOOL else it },
+            chatToolNames(tier, voice != null, peers = peers != null && peers.peers.isNotEmpty()).let { if (notifier == null) it - NOTIFY_TOOL else it }.let { if (notifier?.canCall != true) it - CALL_OWNER_TOOL else it },
             cap = if (tier == Tier.LOCKED) LOCKED_TOOL_CALL_CAP else null,
             timeoutMs = timeout,
         )

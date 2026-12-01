@@ -385,6 +385,39 @@ class NotifyTest {
     }
 
     @Test
+    fun callOwnerDialsNowTextsTheOutcomeAndSharesTheDailyLimit() = runTest {
+        assertTrue(CALL_OWNER_TOOL in chatToolNames(Tier.OPERATOR))
+        assertFalse(CALL_OWNER_TOOL in chatToolNames(Tier.LOCKED))
+        val r = rig(NotifyPolicy(maxCallsPerDay = 2, zone = ZoneOffset.UTC))
+        val b = ToolBackend(r.notifier)
+        r.outcome = CallOutcome.ANSWERED
+        val first = toolCallOwner(b, args("text" to "you asked me to call"))
+        assertFalse(first.isError, first.text)
+        runCurrent()
+        assertEquals(listOf("$owner:you asked me to call"), r.calls)
+        assertTrue(r.texts.single().startsWith("called you (answered)"))
+        assertFalse(toolCallOwner(b, args("text" to "again")).isError)
+        runCurrent()
+        val third = toolCallOwner(b, args("text" to "too many"))
+        assertTrue(third.isError)
+        assertTrue("daily call limit" in third.text)
+        assertEquals(2, r.calls.size)
+        assertTrue(toolCallOwner(b, args()).isError)
+        val noCaller = OwnerNotifier(backgroundScope, r.clock, owner, { dm }, NotifyPolicy(), { _, _ -> Uuid.random() })
+        assertTrue(toolCallOwner(ToolBackend(noCaller), args("text" to "x")).isError)
+    }
+
+    @Test
+    fun callOwnerRespectsQuietHoursWhenUrgentDoesNotOverride() = runTest {
+        val r = rig(NotifyPolicy(quiet = QuietHours(java.time.LocalTime.MIN, java.time.LocalTime.of(23, 59)), urgentOverridesQuiet = false, zone = ZoneOffset.UTC))
+        val reply = toolCallOwner(ToolBackend(r.notifier), args("text" to "hi"))
+        assertTrue(reply.isError)
+        assertTrue("quiet hours" in reply.text)
+        runCurrent()
+        assertTrue(r.calls.isEmpty())
+    }
+
+    @Test
     fun theToolSendsTaggedTextAndCapsAtSixPerHour() = runTest {
         val r = rig()
         val tagged = OwnerNotifier(backgroundScope, r.clock, owner, { dm }, NotifyPolicy(), { c, t -> r.sent += c to t; Uuid.random() }, prefix = BOT_PREFIX)

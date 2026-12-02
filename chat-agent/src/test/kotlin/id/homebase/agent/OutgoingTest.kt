@@ -78,11 +78,14 @@ class OutgoingTest {
         assertEquals("ok.txt", resolveInside(root, "ok.txt").name)
         assertEquals("inner.txt", resolveInside(root, "sub/inner.txt").name)
         assertFailsWith<IllegalArgumentException> { resolveInside(root, "../${outside.name}/secret.txt") }
-        assertFailsWith<IllegalArgumentException> { resolveInside(root, File(outside, "secret.txt").absolutePath) }
+        val realRoot = root.toPath().toRealPath()
+        val escaped = assertFailsWith<IllegalArgumentException> { resolveInside(root, File(outside, "secret.txt").absolutePath) }
+        assertTrue("outside the files directory $realRoot;" in escaped.message!!, escaped.message)
         assertFailsWith<IllegalArgumentException> { resolveInside(root, "link.txt") }
         assertFailsWith<IllegalArgumentException> { resolveInside(root, "linkdir/secret.txt") }
         assertFailsWith<IllegalArgumentException> { resolveInside(root, "sub") }
-        assertFailsWith<IllegalArgumentException> { resolveInside(root, "missing.txt") }
+        val missing = assertFailsWith<IllegalArgumentException> { resolveInside(root, "missing.txt") }
+        assertEquals("no such file in $realRoot: missing.txt", missing.message)
         assertFailsWith<IllegalArgumentException> { resolveInside(root, "sub/../../${outside.name}/secret.txt") }
     }
 

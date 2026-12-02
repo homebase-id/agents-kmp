@@ -60,11 +60,11 @@ fun resolveInside(root: File, relative: String): File {
         val raw = java.nio.file.Path.of(relative)
         (if (raw.isAbsolute) raw else realRoot.resolve(raw)).toRealPath()
     } catch (e: java.io.IOException) {
-        throw IllegalArgumentException("no such file: $relative")
+        throw IllegalArgumentException("no such file in $realRoot: $relative")
     } catch (e: java.nio.file.InvalidPathException) {
         throw IllegalArgumentException("invalid file path: $relative")
     }
-    require(candidate.startsWith(realRoot)) { "$relative is outside the allowed directory" }
+    require(candidate.startsWith(realRoot)) { "$relative is outside the files directory $realRoot; copy it there and pass its path relative to it" }
     require(Files.isRegularFile(candidate)) { "$relative is not a regular file" }
     return candidate.toFile()
 }

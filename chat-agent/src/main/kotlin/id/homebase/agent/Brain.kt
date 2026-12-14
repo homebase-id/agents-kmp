@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 const val BRAIN_TIMEOUT_MS = 120_000L
 const val NO_REPLY = "NO_REPLY"
@@ -251,6 +253,15 @@ suspend fun runBrain(
     }
 }
 
+// why the brain exited non-zero: claude prints its errors (an expired login, a bad flag) on stdout, in the result event or as plain text
+internal fun exitDetail(stderr: String, stdout: String): String {
+    val said = stderr.trim().lineSequence().firstOrNull().orEmpty().ifEmpty {
+        lastResultEvent(stdout)?.get("result")?.jsonPrimitive?.contentOrNull?.trim()?.lineSequence()?.firstOrNull()
+            ?: stdout.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() && !it.startsWith("{") && !it.startsWith("[") }.orEmpty()
+    }
+    return if ("Failed to authenticate" in said || "claude auth login" in said) "my Claude login has expired; reply \"claude login\" to renew it" else said
+}
+
 internal fun startBrainProcess(command: String, tier: Tier, cwd: File?, extraEnv: Map<String, String>): Process =
     ProcessBuilder("sh", "-c", GROUP_LAUNCHER, "chat-agent-brain", command).apply {
         cwd?.let { directory(it) }
@@ -290,7 +301,7 @@ private suspend fun runBrainProcess(command: String, prompt: String, timeoutMs: 
         }
         val code = process.exitValue()
         if (code != 0 && steer?.interrupted != true) {
-            val detail = err.get(2, TimeUnit.SECONDS).trim().lineSequence().firstOrNull().orEmpty()
+            val detail = exitDetail(err.get(2, TimeUnit.SECONDS), runCatching { out.get(2, TimeUnit.SECONDS) }.getOrDefault(""))
             return@withContext BrainOutcome.Failed("exit $code${if (detail.isNotEmpty()) ": $detail" else ""}")
         }
         BrainOutcome.Output(out.get(2, TimeUnit.SECONDS))

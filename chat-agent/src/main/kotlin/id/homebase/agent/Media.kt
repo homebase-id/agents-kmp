@@ -533,7 +533,7 @@ fun streamTextDelta(line: String): String? {
     }
 }
 
-private fun lastResultEvent(stdout: String) = stdout.lineSequence().mapNotNull { line ->
+internal fun lastResultEvent(stdout: String) = stdout.lineSequence().mapNotNull { line ->
     runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull()
 }.lastOrNull { it["type"]?.jsonPrimitive?.contentOrNull == "result" }
 

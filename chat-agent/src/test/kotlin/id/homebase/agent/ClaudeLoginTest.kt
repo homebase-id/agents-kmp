@@ -47,3 +47,14 @@ class ClaudeLoginTest {
         assertFalse(looksLikeLoginCode("thanks, done"))
     }
 }
+
+class ExitDetailTest {
+    @Test
+    fun saysWhyTheBrainFailed() {
+        assertEquals("boom", exitDetail("boom\nmore", "anything"))
+        assertEquals("rate limited", exitDetail("", """{"type":"system"}""" + "\n" + """{"type":"result","is_error":true,"result":"rate limited"}"""))
+        assertEquals("Error: unknown option '--foo'", exitDetail("", "Error: unknown option '--foo'\n"))
+        assertEquals("", exitDetail("", ""))
+        assertTrue("claude login" in exitDetail("", "Failed to authenticate: this login reached its time limit. Run `claude auth login` to sign in again"))
+    }
+}

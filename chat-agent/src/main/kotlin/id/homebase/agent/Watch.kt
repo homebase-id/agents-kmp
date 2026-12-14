@@ -142,6 +142,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             notes = { peer, text -> ownerChat(peer)?.let { sendToConversation(session, config.allowlist, it, tagged(config.replyPrefix, text)) } },
         )
     }
+    val claudeLogin = brainAuthCommand(config.operatorBrain)?.let { ClaudeLogin(it, config.zone, ::log) }
     val processor = WatchProcessor(
         config = config,
         identity = session.identity.toString(),
@@ -183,6 +184,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         send = { conversation, text, files ->
             timings.time("send") { sendToConversation(session, config.allowlist, conversation, text, files = files, previews = previews) }
         },
+        login = claudeLogin,
         log = ::log,
     )
 
@@ -229,6 +231,19 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             while (true) {
                 delay(LISTEN_TICK_MS)
                 if (processor.listenDue()) waker.ring()
+            }
+        }
+        if (claudeLogin != null && notifier != null) launch {
+            log("claude login: checked hourly; the owner is told 3 days before it lapses and renews it with \"claude login\"")
+            while (true) {
+                try {
+                    claudeLogin.due()?.let { notifier.notify(it, Urgency.ATTENTION, "claude login") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("claude login check error: ${e.message}")
+                }
+                delay(LOGIN_CHECK_EVERY_MS)
             }
         }
         if (schedules != null) launch {

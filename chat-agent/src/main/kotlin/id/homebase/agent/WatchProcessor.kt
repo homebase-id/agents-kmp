@@ -66,6 +66,8 @@ class WatchProcessor(
     private val peerNotes: PeerBudget = PeerBudget(null, "peer-in"),
     // sends and edits the chat-agent's own cards (approval results, command replies); null = plain text only
     private val cards: AgentBackend? = null,
+    // renews the brain's claude.ai login from the operator's chat; null = off
+    private val login: ClaudeLogin? = null,
 ) {
     private val self = OdinId(identity)
     private val trust = TrustPolicy(config, self)
@@ -114,6 +116,19 @@ class WatchProcessor(
             if (isAwayCommand(msg)) { toggleAway(msg, results); continue }
             val skip = precheck(msg)
             if (skip != null) { finish(msg.id, skip, results); continue }
+            if (login != null && trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
+                val reply = when {
+                    isLoginCommand(msg.text, config.nickname) -> login.start(msg.conversationId)
+                    login.awaiting(msg.conversationId) && looksLikeLoginCode(msg.text) -> login.finish(msg.text)
+                    else -> null
+                }
+                if (reply != null) {
+                    safeReply(msg.conversationId, tagged(config.replyPrefix, reply))
+                    store.add(msg.id)
+                    finish(msg.id, "claude login", results)
+                    continue
+                }
+            }
             val command = (if (isCardAction(msg)) presses[msg.id]?.command else parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg) ?: replyDecision(msg))?.takeIf(::isEnabled)
             if (command != null && trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
                 runOperatorCommand(msg, command, results, presses[msg.id])

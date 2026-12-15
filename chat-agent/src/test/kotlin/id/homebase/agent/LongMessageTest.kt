@@ -118,6 +118,20 @@ class LongMessageTest {
         assertFalse(buildPrompt(listOf(longMsg("p")), emptyList(), nonce = "N").contains("zzzz"))
     }
 
+    @Test
+    fun triggerThatFitsTheHeaderIsNeverCutButHistoryNamesTheIdToFetch() {
+        val text = "word ".repeat(400) + "THE END"
+        val trigger = ChatMsg(Uuid.random(), conv, owner, text, 2L)
+        assertTrue(buildPrompt(listOf(trigger), emptyList(), nonce = "q7x9").contains("THE END"))
+        assertTrue(steerPrompt(listOf(trigger), nonce = "q7x9").contains("THE END"))
+        val old = ChatMsg(Uuid.random(), conv, owner, text, 1L)
+        val prompt = buildPrompt(listOf(ChatMsg(Uuid.random(), conv, owner, "do step 3", 2L)), listOf(old), nonce = "q7x9")
+        assertFalse(prompt.contains("THE END"))
+        assertTrue(prompt.contains("…[truncated: get_message ${old.id.toString().take(ID_PREFIX)} for full text]"))
+        val short = ChatMsg(Uuid.random(), conv, owner, "short one", 1L)
+        assertFalse(buildPrompt(listOf(trigger), listOf(short), nonce = "q7x9").contains("get_message ${short.id.toString().take(ID_PREFIX)}"))
+    }
+
     private class Backend(val msgs: List<ChatMsg>, val full: String? = null) : AgentBackend {
         override val allowlist = Allowlist.default(OdinId("owner.example.com"))
         override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = msgs

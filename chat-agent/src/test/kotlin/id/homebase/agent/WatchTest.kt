@@ -154,13 +154,13 @@ class WatchTest {
     }
 
     @Test
-    fun promptIncludesTriggerAndLastTenTruncated() {
+    fun promptIncludesWholeTriggerAndLastTen() {
         val trigger = msg("@agent " + "x".repeat(5000))
         val hist = List(15) { ChatMsg(Uuid.random(), self, owner, "m$it", it.toLong()) } + trigger
         val p = buildPrompt(listOf(trigger), hist)
         assertFalse(p.contains("m4]") || p.contains("] m4\n"))
         assertTrue(p.contains("] m5\n") && p.contains("] m14\n"))
-        assertTrue(p.length < 2500)
+        assertTrue(p.contains("x".repeat(5000)))
     }
 
     @Test

@@ -24,7 +24,16 @@ const val REFERENCE_PROMPT_LINE =
     "Refer to posts and other items by their name (title or topic), never by an internal id alone. When you answer or follow up on one specific earlier message or card, pass its id as send_message's replyToId. Operators can decide an approval request by replying yes, no or always to its card."
 private val TIME_FORMAT = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneOffset.UTC)
 
-private fun ChatMsg.shown() = if (expanded) text else display.truncateToCodePoints(MESSAGE_CODEPOINTS)
+// history and discussion lines: cut at MESSAGE_CODEPOINTS, naming the id get_message takes for the rest
+private fun ChatMsg.shown(): String {
+    if (expanded) return text
+    val body = display.removeSuffix(" $LONG_MARKER")
+    val cut = body.truncateToCodePoints(MESSAGE_CODEPOINTS)
+    return if (isLong || cut.length < body.length) "$cut …[truncated: get_message ${id.toString().take(ID_PREFIX)} for full text]" else cut
+}
+
+// the messages that addressed the brain are never cut short: a text that fits the header has no payload to expand
+private fun ChatMsg.whole() = if (expanded || !isLong) capTextBytes(display) else shown()
 
 fun newNonce() = SecureRandom().let { r -> ByteArray(12).also(r::nextBytes).joinToString("") { "%02x".format(it) } }
 
@@ -37,7 +46,7 @@ fun steerPrompt(triggers: List<ChatMsg>, nonce: String = newNonce()): String = b
     appendLine("<$t> (${if (triggers.size == 1) "a new message" else "new messages, oldest first"} from the operator, sent while you work)")
     triggers.forEach {
         val reply = replyNote(it.rawContent)?.let { n -> clean(n) + " " }.orEmpty()
-        appendLine("${TIME_FORMAT.format(java.time.Instant.ofEpochMilli(it.userDate))} [${it.author}] $reply${clean(it.shown()).replace(LINE_BREAK, "\n    | ")}")
+        appendLine("${TIME_FORMAT.format(java.time.Instant.ofEpochMilli(it.userDate))} [${it.author}] $reply${clean(it.whole()).replace(LINE_BREAK, "\n    | ")}")
     }
     appendLine("</$t>")
     append("Follow it: add to the task, change course or stop as it asks, then carry on. Your final reply still answers the whole request.")
@@ -109,7 +118,7 @@ fun buildPrompt(
     }
     appendLine("<$t> ($triggerHeader)")
     triggers.forEach { trigger ->
-        appendLine("[${trigger.author}] ${reply(trigger)}${clean(trigger.shown())}")
+        appendLine("[${trigger.author}] ${reply(trigger)}${clean(trigger.whole())}")
         if (trigger.id in omittedParents) appendLine("[replied-to message from a non-operator omitted]")
         attachments.withIndex().filter { !it.value.parent && it.value.msgId == trigger.id }.forEach { (i, a) ->
             describeAttachment(i + 1, a, ::clean).forEach(::appendLine)

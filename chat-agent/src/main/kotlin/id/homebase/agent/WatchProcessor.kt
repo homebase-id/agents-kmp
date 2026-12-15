@@ -504,31 +504,39 @@ class WatchProcessor(
 
     suspend fun fireDue() {
         val store = schedules ?: return
-        val runner = jobs ?: return
         for (s in store.due()) {
-            val conversation = Uuid.parse(s.conversation)
-            val creator = OdinId(s.creator)
-            val members = allow.info(conversation)?.members
-            when {
-                !trust.isOperator(creator, conversation, members) && !(trust.isRoom(conversation) && members == null) -> {
-                    store.disable(s.id)
-                    log("schedule ${s.id} disabled: ${s.creator} is no longer an operator")
-                }
-                !allow.allowsConversation(conversation) || !allow.allowsSend(conversation) -> log("schedule ${s.id} skipped: conversation not allowed")
-                !trust.isOperatorSender(creator, members, isNoteToSelf(conversation), conversation) -> log("schedule ${s.id} skipped: ${s.creator} is not operator-eligible here")
-                runner.busy(conversation, scheduled = true) -> log("schedule ${s.id} skipped: a scheduled job is still running in this conversation")
-                !runner.canRun(s.creator) -> log("schedule ${s.id} skipped: ${s.creator} is over the daily job limit")
-                runner.spend?.capped() == true -> {
-                    log("schedule ${s.id} skipped: today's spend cap is reached")
-                    if (runner.spend.notifyOnce()) notifier?.notify("Scheduled tasks are paused until midnight: today's spend cap (${usd(runner.spend.cap!!)}) is reached.", Urgency.INFO, "spend cap")
-                }
-                else -> {
-                    val trigger = ChatMsg(Uuid.random(), conversation, creator, "Scheduled task ${s.id} created by ${s.creator}: ${s.prompt}", System.currentTimeMillis(), sender = creator)
-                    log("schedule ${s.id} firing in $conversation")
-                    submitJob(runner, listOf(trigger), conversation, setOf(s.creator), announce = {}, schedule = s.id) {}
-                }
+            val text = "Scheduled task ${s.id} created by ${s.creator}: ${s.prompt}"
+            if (fireTriggered(Uuid.parse(s.conversation), s.creator, "schedule ${s.id}", s.id, text) == Fired.NOT_OPERATOR) {
+                store.disable(s.id)
+                log("schedule ${s.id} disabled: ${s.creator} is no longer an operator")
             }
         }
+    }
+
+    // a job from a trigger outside chat (schedule, watch, mail, webhook): runs in the scheduled lane as the creator, against their
+    // job budget and the spend cap; label names it in the log, lane names it in job notices
+    suspend fun fireTriggered(conversation: Uuid, creator: String, label: String, lane: String, text: String): Fired {
+        val runner = jobs ?: return Fired.SKIPPED
+        val who = OdinId(creator)
+        val members = allow.info(conversation)?.members
+        when {
+            !trust.isOperator(who, conversation, members) && !(trust.isRoom(conversation) && members == null) -> return Fired.NOT_OPERATOR
+            !allow.allowsConversation(conversation) || !allow.allowsSend(conversation) -> log("$label skipped: conversation not allowed")
+            !trust.isOperatorSender(who, members, isNoteToSelf(conversation), conversation) -> log("$label skipped: $creator is not operator-eligible here")
+            runner.busy(conversation, scheduled = true) -> log("$label skipped: a scheduled job is still running in this conversation")
+            !runner.canRun(creator) -> log("$label skipped: $creator is over the daily job limit")
+            runner.spend?.capped() == true -> {
+                log("$label skipped: today's spend cap is reached")
+                if (runner.spend.notifyOnce()) notifier?.notify("Scheduled tasks are paused until midnight: today's spend cap (${usd(runner.spend.cap!!)}) is reached.", Urgency.INFO, "spend cap")
+            }
+            else -> {
+                val trigger = ChatMsg(Uuid.random(), conversation, who, text, System.currentTimeMillis(), sender = who, expanded = true)
+                log("$label firing in $conversation")
+                submitJob(runner, listOf(trigger), conversation, setOf(creator), announce = {}, schedule = lane) {}
+                return Fired.QUEUED
+            }
+        }
+        return Fired.SKIPPED
     }
 
     private suspend fun preparePrompt(sorted: List<ChatMsg>, conversation: Uuid, fetched: List<ChatMsg>, tier: Tier, awayMode: Boolean, mode: Cue = Cue.ADDRESSED, retain: Boolean = false, canJoin: Boolean = false, held: Map<Uuid, List<Attachment>> = emptyMap(), progress: Boolean = false, handoff: String? = null, restarted: Boolean = false, steering: Boolean = false): Prepared {

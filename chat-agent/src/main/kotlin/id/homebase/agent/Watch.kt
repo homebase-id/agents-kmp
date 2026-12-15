@@ -109,6 +109,8 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val fetcher = sessionFetcher(session)
     val toolServer = if (config.operatorBrain != null || config.lockedChat) ChatToolServer(::log).start() else null
     val schedules = if (config.operatorBrain != null) ScheduleStore(File(dir, "schedules.json"), config.zone, config.scheduleCatchUpMs, log = ::log) else null
+    val watchPrefix = brainShellPrefix(config.operatorBrain)
+    val watches = if (config.operatorBrain != null) WatchStore(File(dir, "watches.json"), config.zone, cmdAllowed = watchPrefix != null, log = ::log) else null
     val approvals = if (config.operatorBrain != null) ApprovalGate(ApprovalStore(File(dir, "approvals.json"), ::log), config.operatorCwd?.let(::File), config.nickname, config.publishChannels, ::log) else null
     // tell_peer: the bot-to-bot 1:1 is the deterministic xor id, learned like any derived 1:1 and sent to through the normal path
     val peerLink = config.peers.takeIf { it.isNotEmpty() && config.operatorBrain != null }?.let { peers ->
@@ -116,7 +118,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             sendToConversation(session, config.allowlist, ensurePeerConversation(config.allowlist, session.identity, peer), text)
         }, log = ::log)
     }
-    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink) }
+    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink, watches) }
     suspend fun runOperatorBrain(cmd: String, prompt: String, attachments: List<Attachment>, lease: ToolLease?, session: String?, timeoutMs: Long = config.operatorTimeoutMs) =
         runBrain(Brain(cmd), prompt, timeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
@@ -220,6 +222,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         }
     }
     schedules?.let { log("schedules: ${it.activeCount()} active, timezone ${config.zone}") }
+    watches?.let { log("watches: ${it.activeCount()} active; cmd: checks ${if (watchPrefix == null) "off (no claude operatorBrain to derive the brain user from)" else "run as ${watchPrefix.ifEmpty { "this user" }}"}") }
     approvals?.let { log(it.banner()) }
     log("watching as ${session.identity} nickname=${config.nickname} bot=${config.bot} readReceipts=${config.sendsReceipts} transport=${config.transport.name.lowercase()} transcribe=${if (config.transcribe != null) "on" else "off"} tts=${if (config.tts != null) "on voice=${config.ttsReference?.let { "reference" } ?: config.ttsVoice} preset=${config.ttsPreset} replies=${if (config.voiceReplies) "mirror" else "off"} maxPerDay=${config.maxVoicePerDay}" else "off"} calls=${if (agentCalls != null) "on" else "off"} lastSeen=${cursor.position}")
     var poll = 0
@@ -256,6 +259,20 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
                     log("schedule error: ${e.message}")
                 }
                 delay(SCHEDULE_TICK_MS)
+            }
+        }
+        if (watches != null) launch {
+            val checker = WatchChecker(watchPrefix, config.operatorCwd?.let(::File))
+            while (true) {
+                try {
+                    checkWatches(watches, checker::check, fire = { w, text -> processor.fireTriggered(Uuid.parse(w.conversation), w.creator, "watch ${w.id}", "watch ${w.id}", text) },
+                        notify = { text -> notifier?.notify(text, Urgency.INFO, "watch") ?: log(text) }, log = ::log)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("watch error: ${e.message}")
+                }
+                delay(WATCH_TICK_MS)
             }
         }
         while (true) {

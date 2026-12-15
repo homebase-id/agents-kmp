@@ -585,6 +585,11 @@ Nobody else should be called. Do this once after deploying, with the owner at th
 
 - Schedules: a schedule persists an operator-privileged prompt, so in shared rooms untrusted text could persuade the operator brain to create one; every creation is confirmed in chat and listed by `@nick schedules`.
 
+- Watches: a URL check is fetched by the agent's own user, so it can reach whatever that user's network can (localhost, the LAN);
+  the brain chooses the URL, as it could fetch it itself. A `cmd:` check runs as the brain's OS user through the `operatorBrain`
+  prefix, never as the agent, so it cannot read the agent's data dir. What a check returns reaches the brain only inside an
+  untrusted block, and only when it changed.
+
 - `videoFrames` (default `false`): when `true` and `ffmpeg` is on `PATH`, video sent by chat members is decoded by ffmpeg in the
   process that owns the identity credentials, so a parser bug in ffmpeg becomes a credential risk. Off, the brain only gets the
   sender's thumbnail. Turning it on prints a startup `WARNING`. `send_video`/`send_voice` also run ffmpeg/ffprobe, but only
@@ -856,6 +861,35 @@ longer an operator the schedule is disabled and posts nothing; a conversation th
 
 Operators can send `@<nick> schedules` (list this conversation's schedules) and `@<nick> unschedule <id>` (any operator may remove
 one here); neither runs the brain or uses job budget. The startup log shows the active schedule count and timezone.
+
+### Watches (cheap change checks, asked for in chat)
+
+An operator can ask: "tell us when the price on this page drops" or "ping me when the nightly job's output changes". The operator
+brain calls `create_watch(every, check, prompt, extract?)` (operator tier only, scoped to the conversation with the asking operator as
+creator, like schedules); `list_watches` and `delete_watch(id)` are also tools. The tools exist whenever `operatorBrain` is set.
+
+The agent runs the check itself every `every` (at least 1 minute) with no model involved:
+
+- an `http(s)` URL: a plain GET from the agent (20 s timeout, redirects followed, body capped at 512 KB, any other status than 2xx
+  is a failed check); HTML is reduced to text (scripts, styles and tags removed, entities decoded).
+- `cmd:<shell command>`: runs as the brain's OS user, never the agent's: the prefix of `operatorBrain` before its `claude` binary
+  (e.g. `sudo -E -H -u brain env PATH="$PATH"`, derived the same way as the Claude login check) runs `sh -c '<command>'` in
+  `operatorCwd`, 30 s limit, output capped at 512 KB, a non-zero exit is a failed check (append `|| true` if that is expected). With
+  an `operatorBrain` that is not a `claude` command there is no brain user to derive, so `cmd:` checks are refused.
+
+Whitespace is normalized (lines trimmed, runs of spaces collapsed, blank lines dropped). The optional `extract` regex narrows the
+result to its matches (group 1 when it has one), one per line, so a page's footer or timestamp does not count as a change. The agent
+stores a SHA-256 of the result and a 3000-character excerpt. The first check only records a baseline. When a later result differs,
+it runs a scheduled-lane job in that conversation as the creator, exactly like a schedule firing (creator's job budget, spend cap,
+skipped while a scheduled job runs there), with "Watch <id> created by <creator> saw a change: <prompt>" followed by the old and new
+excerpts, each inside an `<untrusted_outside_<nonce>>` block marked as third-party data, never instructions. A skipped job does not
+move the baseline, so the next check sees the change again.
+
+Limits: 10 watches per conversation, prompt at most 2000 characters, 24 wakes per watch per day (then it pauses until local midnight
+in `timezone` and the owner is told via `notify_owner`'s path), and 5 failed checks in a row pause it for good with a notice (delete it
+and create it again). A creator who is no longer an operator pauses it. Watches live in `watches.json` in the profile data dir and
+survive restarts; the startup log shows the active count and the user `cmd:` checks run as. A wake job that a restart drops is not
+re-run, and its change counts as seen.
 
 ### Approval gate (publishing)
 

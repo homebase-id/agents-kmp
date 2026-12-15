@@ -874,6 +874,26 @@ longer an operator the schedule is disabled and posts nothing; a conversation th
 Operators can send `@<nick> schedules` (list this conversation's schedules) and `@<nick> unschedule <id>` (any operator may remove
 one here); neither runs the brain or uses job budget. The startup log shows the active schedule count and timezone.
 
+### Goals (multi-day work the agent keeps chasing)
+
+For work that spans days ("get the partnership signed", "chase the invoice until it is paid") the operator brain calls
+`create_goal(title, next_step, follow_up)` (operator tier only, scoped to the conversation with the asking operator as creator, like
+schedules). `follow_up` is `in <N>m|h|d` or `once YYYY-MM-DD HH:MM` (in `timezone`, in the future). `update_goal(id, status?, note?,
+next_step?, follow_up?)` records progress: status `open`, `waiting`, `done` or `dropped` (done and dropped clear the follow-up), a note
+(the last 20 are kept, 300 characters each), a new next step and/or follow-up. `list_goals(include_closed?)` lists them. The tools exist
+whenever `operatorBrain` is set. Limit: 20 open (open or waiting) goals per conversation. Goals live in `goals.json` in the profile data
+dir and survive restarts.
+
+When a follow-up is due (checked with the schedule tick) the follow-up is cleared and a scheduled-lane job runs in that conversation as
+the creator, like a schedule firing, with "Follow up on goal <id>: <title>. Next step: <next_step>. Recent notes: ... Do the next step,
+then call update_goal with what happened and the next follow_up, or mark it done." A follow-up that cannot start (a scheduled job is
+running there, a budget or the spend cap is used up, the conversation is not allowed) comes again 15 minutes later; one whose creator is
+no longer an operator is dropped (logged). Every operator prompt in a conversation with open goals carries one line listing up to 10 of
+them (id, title cut at 40 characters, status, next follow-up), so the brain knows what it is working on.
+
+The owner can send `goals` (or `@<nick> goals`) in their 1:1 with the bot to get every open goal across conversations, without running
+the brain.
+
 ### Watches (cheap change checks, asked for in chat)
 
 An operator can ask: "tell us when the price on this page drops" or "ping me when the nightly job's output changes". The operator

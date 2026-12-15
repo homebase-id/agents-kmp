@@ -18,6 +18,13 @@ import kotlinx.coroutines.withContext
 private const val MAX_ATTEMPTS = 2
 private const val NOTICE_CONTEXT_CODEPOINTS = 500
 
+// "goals" / "digest", alone or led by the nickname ("@nick goals", "Nick, digest")
+fun ownerCommandWord(text: String, nickname: String): String? {
+    val words = text.trim().trimEnd('.', '!', '?').split(WHITESPACE)
+    val parts = if (words.size == 2 && words[0].removePrefix("@").trimEnd(',', ':').equals(nickname, ignoreCase = true)) words.drop(1) else words
+    return parts.singleOrNull()?.lowercase()?.takeIf { it in setOf("goals", "digest") }
+}
+
 fun ownsJob(conversation: Uuid?, listed: Boolean, allow: Allowlist, sender: OdinId): (Uuid) -> Boolean = { job ->
     job == conversation || (listed && allow.info(job)?.members?.contains(sender) == true)
 }
@@ -68,6 +75,7 @@ class WatchProcessor(
     private val cards: AgentBackend? = null,
     // renews the brain's claude.ai login from the operator's chat; null = off
     private val login: ClaudeLogin? = null,
+    private val goals: GoalStore? = null,
 ) {
     private val self = OdinId(identity)
     private val trust = TrustPolicy(config, self)
@@ -128,6 +136,13 @@ class WatchProcessor(
                     finish(msg.id, "claude login", results)
                     continue
                 }
+            }
+            val owned = ownerCommand(msg)
+            if (owned != null) {
+                if (owned.isNotEmpty()) safeReply(msg.conversationId, tagged(config.replyPrefix, owned))
+                store.add(msg.id)
+                finish(msg.id, "owner command", results)
+                continue
             }
             val command = (if (isCardAction(msg)) presses[msg.id]?.command else parseOperatorCommand(msg.text, config.nickname) ?: untaggedDecision(msg) ?: replyDecision(msg))?.takeIf(::isEnabled)
             if (command != null && trust.isOperator(msg.sender, msg.conversationId, allow.info(msg.conversationId)?.members)) {
@@ -513,6 +528,30 @@ class WatchProcessor(
         }
     }
 
+    // a goal whose follow-up is due: a scheduled-lane job; one that cannot start now is retried in GOAL_RETRY_MS
+    suspend fun fireGoals() {
+        val store = goals ?: return
+        for (g in store.due()) {
+            when (fireTriggered(Uuid.parse(g.conversation), g.creator, "goal ${g.id}", "goal ${g.id}", store.followUpText(g))) {
+                Fired.QUEUED -> {}
+                Fired.NOT_OPERATOR -> log("goal ${g.id} follow-up dropped: ${g.creator} is no longer an operator")
+                Fired.SKIPPED -> store.retry(g.id)
+            }
+        }
+    }
+
+    // the owner's bare "goals" in their 1:1 with the bot: answered here, never by the brain ("" = handled, nothing to say)
+    private suspend fun ownerCommand(msg: ChatMsg): String? {
+        val n = notifier ?: return null
+        if (msg.sender != n.owner || msg.conversationId != n.ownerConversation()) return null
+        return when (ownerCommandWord(msg.text, config.nickname)) {
+            "goals" -> goals?.let { g ->
+                g.open().joinToString("\n") { "${allow.title(Uuid.parse(it.conversation)) ?: it.conversation.take(ID_PREFIX)}: ${g.describe(it)}" }.ifEmpty { "no open goals" }
+            }
+            else -> null
+        }
+    }
+
     // a job from a trigger outside chat (schedule, watch, mail, webhook): runs in the scheduled lane as the creator, against their
     // job budget and the spend cap; label names it in the log, lane names it in job notices
     suspend fun fireTriggered(conversation: Uuid, creator: String, label: String, lane: String, text: String): Fired {
@@ -563,6 +602,7 @@ class WatchProcessor(
             header(conversation), handoff, NOTIFY_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && notifier != null },
             peersPromptLine(config.peers).takeIf { tier == Tier.OPERATOR && config.peers.isNotEmpty() && leaseFor != null && handoff == null },
             REFERENCE_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && leaseFor != null },
+            goals?.takeIf { tier == Tier.OPERATOR }?.promptLine(conversation),
             PROGRESS_PROMPT_LINE.takeIf { progress },
             STEER_PROMPT_LINE.takeIf { steering },
             ONE_SHOT_PROMPT_LINE.takeIf { tier == Tier.OPERATOR && !steering },

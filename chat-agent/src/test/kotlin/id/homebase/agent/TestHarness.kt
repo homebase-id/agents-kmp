@@ -26,6 +26,7 @@ class TestHarness(
     notifier: OwnerNotifier? = null,
     peerNotes: PeerBudget = PeerBudget(null, "peer-in"),
     cards: AgentBackend? = null,
+    goals: GoalStore? = null,
 ) {
     val sends = CopyOnWriteArrayList<Triple<Uuid, String, List<OutFile>>>()
     val voices = CopyOnWriteArrayList<Triple<Uuid, OutVoice, String>>()
@@ -69,6 +70,7 @@ class TestHarness(
         notifier = notifier,
         peerNotes = peerNotes,
         cards = cards,
+        goals = goals,
         scheduleBrain = scheduleBrainFn?.let { fn -> { prompt, _, _, sessionFlags -> flags += sessionFlags; prompts += prompt; fn(prompt) } },
     )
 

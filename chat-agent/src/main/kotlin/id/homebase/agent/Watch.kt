@@ -109,6 +109,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val fetcher = sessionFetcher(session)
     val toolServer = if (config.operatorBrain != null || config.lockedChat) ChatToolServer(::log).start() else null
     val schedules = if (config.operatorBrain != null) ScheduleStore(File(dir, "schedules.json"), config.zone, config.scheduleCatchUpMs, log = ::log) else null
+    val goals = if (config.operatorBrain != null) GoalStore(File(dir, "goals.json"), config.zone, ::log) else null
     val watchPrefix = brainShellPrefix(config.operatorBrain)
     val watches = if (config.operatorBrain != null) WatchStore(File(dir, "watches.json"), config.zone, cmdAllowed = watchPrefix != null, log = ::log) else null
     val mailWatcher = config.mailWatch?.takeIf { notifier != null }?.let { m ->
@@ -124,7 +125,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             sendToConversation(session, config.allowlist, ensurePeerConversation(config.allowlist, session.identity, peer), text)
         }, log = ::log)
     }
-    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink, watches, webhooks) }
+    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink, watches, webhooks, goals) }
     suspend fun runOperatorBrain(cmd: String, prompt: String, attachments: List<Attachment>, lease: ToolLease?, session: String?, timeoutMs: Long = config.operatorTimeoutMs) =
         runBrain(Brain(cmd), prompt, timeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
@@ -193,6 +194,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             timings.time("send") { sendToConversation(session, config.allowlist, conversation, text, files = files, previews = previews) }
         },
         login = claudeLogin,
+        goals = goals,
         log = ::log,
     )
 
@@ -228,6 +230,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         }
     }
     schedules?.let { log("schedules: ${it.activeCount()} active, timezone ${config.zone}") }
+    goals?.let { log("goals: ${it.open().size} open") }
     watches?.let { log("watches: ${it.activeCount()} active; cmd: checks ${if (watchPrefix == null) "off (no claude operatorBrain to derive the brain user from)" else "run as ${watchPrefix.ifEmpty { "this user" }}"}") }
     approvals?.let { log(it.banner()) }
     val webhookServer = webhooks?.let { store ->
@@ -265,6 +268,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             while (true) {
                 try {
                     processor.fireDue()
+                    processor.fireGoals()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

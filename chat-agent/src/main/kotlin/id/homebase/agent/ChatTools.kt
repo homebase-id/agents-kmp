@@ -52,10 +52,10 @@ private val READ_TOOLS = setOf("read_messages", "get_message", "search_messages"
 private val LOCKED_TOOLS = READ_TOOLS + setOf("send_message", "send_file", "react", "unreact", "vote_poll", "vote_groodle") + TYPED_SEND_TOOLS
 private val OPERATOR_TOOLS = LOCKED_TOOLS + setOf("edit_message", "delete_message", "get_thread", "get_attachments") + AGENT_UI_TOOLS + MEDIA_SEND_TOOLS + SCHEDULE_TOOL_NAMES + APPROVAL_TOOL_NAMES + NOTIFY_TOOL + CALL_OWNER_TOOL
 
-// tell_peer exists only for the operator tier, and only when peers= lists someone; the watch tools only when watches are on
-fun chatToolNames(tier: Tier, voice: Boolean = false, peers: Boolean = false, watches: Boolean = false): Set<String> =
+// tell_peer exists only for the operator tier, and only when peers= lists someone; the watch and webhook tools only when those are on
+fun chatToolNames(tier: Tier, voice: Boolean = false, peers: Boolean = false, watches: Boolean = false, webhooks: Boolean = false): Set<String> =
     if (tier == Tier.OPERATOR) OPERATOR_TOOLS.let { if (voice) it + VOICE_REPLY_TOOL else it }.let { if (peers) it + PEER_TOOL else it }
-        .let { if (watches) it + WATCH_TOOL_NAMES else it } else LOCKED_TOOLS
+        .let { if (watches) it + WATCH_TOOL_NAMES else it }.let { if (webhooks) it + WEBHOOK_TOOL_NAMES else it } else LOCKED_TOOLS
 
 fun chatToolCommandNames(): String = CHAT_TOOLS.map { it.name }.filter { it in LOCKED_TOOLS }.joinToString(" ") { "mcp__${MCP_SERVER_NAME}__$it" }
 
@@ -195,6 +195,7 @@ class WatcherBackend(
     override val approvals: ApprovalScope? = null,
     override val peers: PeerLink? = null,
     override val watches: WatchScope? = null,
+    override val webhooks: WebhookScope? = null,
     private val visibleTo: (List<ChatMsg>) -> List<ChatMsg>,
 ) : AgentBackend {
     override val filesDir: File? = config.mcpFilesDir
@@ -292,7 +293,7 @@ class WatcherBackend(
 fun visibilityFor(config: AgentConfig, trust: TrustPolicy, tier: Tier, members: List<OdinId>?, noteToSelf: Boolean, conversation: Uuid): (List<ChatMsg>) -> List<ChatMsg> =
     if (tier == Tier.OPERATOR && config.operatorContext == OperatorContext.OPERATORS) { all -> trust.history(all, members, noteToSelf, conversation) } else { all -> all }
 
-class ChatTools(private val server: ChatToolServer, private val config: AgentConfig, private val session: Session, private val previews: LinkPreviewSource?, private val schedules: ScheduleStore? = null, private val voice: VoiceOut? = null, private val notifier: OwnerNotifier? = null, private val approvals: ApprovalGate? = null, private val peers: PeerLink? = null, private val watches: WatchStore? = null) {
+class ChatTools(private val server: ChatToolServer, private val config: AgentConfig, private val session: Session, private val previews: LinkPreviewSource?, private val schedules: ScheduleStore? = null, private val voice: VoiceOut? = null, private val notifier: OwnerNotifier? = null, private val approvals: ApprovalGate? = null, private val peers: PeerLink? = null, private val watches: WatchStore? = null, private val webhooks: WebhookStore? = null) {
     private val trust = TrustPolicy(config, session.identity)
 
     // timeoutMs: how long the lease is good for (a live call holds one for the whole call); default the brain timeout
@@ -307,8 +308,9 @@ class ChatTools(private val server: ChatToolServer, private val config: AgentCon
             RunScope(conversation, tier, sender),
             WatcherBackend(session, config, allowlist, previews, schedules?.takeIf { tier == Tier.OPERATOR }?.let { ScheduleScope(it, conversation, (sender ?: session.identity).toString()) }, voice, notifier?.takeIf { tier == Tier.OPERATOR }, conversation,
                 approvals?.takeIf { tier == Tier.OPERATOR }?.let { ApprovalScope(it, conversation, (sender ?: session.identity).toString()) }, peers?.takeIf { tier == Tier.OPERATOR },
-                watches?.takeIf { tier == Tier.OPERATOR }?.let { WatchScope(it, conversation, (sender ?: session.identity).toString()) }, visible),
-            chatToolNames(tier, voice != null, peers = peers != null && peers.peers.isNotEmpty(), watches = watches != null).let { if (notifier == null) it - NOTIFY_TOOL else it }.let { if (notifier?.canCall != true) it - CALL_OWNER_TOOL else it },
+                watches?.takeIf { tier == Tier.OPERATOR }?.let { WatchScope(it, conversation, (sender ?: session.identity).toString()) },
+                webhooks?.takeIf { tier == Tier.OPERATOR }?.let { WebhookScope(it, conversation, (sender ?: session.identity).toString()) }, visible),
+            chatToolNames(tier, voice != null, peers = peers != null && peers.peers.isNotEmpty(), watches = watches != null, webhooks = webhooks != null).let { if (notifier == null) it - NOTIFY_TOOL else it }.let { if (notifier?.canCall != true) it - CALL_OWNER_TOOL else it },
             cap = if (tier == Tier.LOCKED) LOCKED_TOOL_CALL_CAP else null,
             timeoutMs = timeout,
         )

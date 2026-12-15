@@ -176,6 +176,9 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | mailWatchPasswordFile | file holding the IMAP password (trimmed), relative to the profile data dir or absolute (`~` expands); read by the agent on each poll, never passed to the brain | `mail-password` |
 | mailWatchEvery | poll interval, at least `1m` | 2m |
 | mailWatchPrompt | what the new-mail job is told to do; the messages follow it | read it, `notify_owner` if the owner needs to know, else `NO_REPLY` |
+| webhookPort | port of the agent's webhook server (see Webhooks); unset = off and no webhook tools. Needs `operatorBrain`; not a port number is a startup error | none |
+| webhookBind | address the webhook server listens on; anything but loopback warns | 127.0.0.1 |
+| webhookPublicUrl | base URL the server is reachable at from outside (e.g. a reverse proxy, `https://hooks.example.com`); when set, `create_webhook` also returns the full URL | none |
 
 A custom `brain` / `operatorBrain` inherits `HOME` (operator tier: the full environment), so tools such as `claude`, `gh` and
 `git` find their logins under that user's home; the locked default also keeps `HOME` for the claude login.
@@ -595,6 +598,10 @@ Nobody else should be called. Do this once after deploying, with the owner at th
   prefix, never as the agent, so it cannot read the agent's data dir. What a check returns reaches the brain only inside an
   untrusted block, and only when it changed.
 
+- Webhooks: anyone who has a hook's path can start an operator job with a body of their choosing; the body only reaches the brain
+  inside an untrusted block, and calls are rate limited per hook. Share a path only with the service that calls it, delete it when it
+  is no longer needed, and keep `webhookBind` on loopback behind a TLS reverse proxy.
+
 - `videoFrames` (default `false`): when `true` and `ffmpeg` is on `PATH`, video sent by chat members is decoded by ffmpeg in the
   process that owns the identity credentials, so a parser bug in ffmpeg becomes a credential risk. Off, the brain only gets the
   sender's thumbnail. Turning it on prints a startup `WARNING`. `send_video`/`send_voice` also run ffmpeg/ffprobe, but only
@@ -912,6 +919,23 @@ a scheduled job runs there), with "New mail in <mailbox>: <mailWatchPrompt>" fol
 `<untrusted_outside_<nonce>>` block marked as third-party data, never instructions. The UID only moves on once the job is queued, so
 a skipped batch comes again on the next poll. After 5 failed polls in a row the owner gets one notice; polling goes on. The password
 never leaves the agent's side: it is read from the file on each poll and sent only to the IMAP server.
+
+### Webhooks (`webhookPort=`, off by default)
+
+With `webhookPort=` the agent runs a small HTTP server (JDK `com.sun.net.httpserver`) on `webhookBind` (default `127.0.0.1`; put a
+reverse proxy in front for outside callers and set `webhookPublicUrl`). The operator brain calls `create_webhook(name, prompt)`
+(operator tier only, scoped to the conversation with the asking operator as creator), which returns the path
+`/hook/<32 hex chars>` and, with `webhookPublicUrl`, the full URL; `list_webhooks` and `delete_webhook(id)` are also tools. The
+webhook tools are hidden when `webhookPort` is unset.
+
+A `POST` to a hook's path runs a scheduled-lane job in its conversation as the creator, like a schedule firing (creator's job budget,
+spend cap, skipped while a scheduled job runs there), with "Webhook <id> "<name>" created by <creator> was called: <prompt>" followed by
+the request's Content-Type and body (cut at 64 KB) inside an `<untrusted_outside_<nonce>>` block marked as third-party data, never
+instructions. Replies: `202` queued, `503` not now (a scheduled job is running there, a budget or the spend cap is used up, the creator
+is no longer an operator), `404` for any path that is not a live hook (method not checked first, so a GET does not reveal a hook),
+`405` for another method on a live hook, `429` after 30 accepted calls in an hour per hook (in memory). The secret path is the only
+credential: it is stored in `webhooks.json` in the profile data dir (agent-only) and never logged; the log shows the hook id and the
+body size. Limits: 10 webhooks per conversation, prompt at most 2000 characters.
 
 ### Approval gate (publishing)
 

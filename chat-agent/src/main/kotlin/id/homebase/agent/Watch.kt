@@ -116,6 +116,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         if (!password.isFile) log("WARNING: mail watch password file ${password.path} is missing; polls fail until it exists")
         MailWatcher(m, password, File(dir, "mail-watch.txt"), ::log)
     }
+    val webhooks = config.webhookPort?.let { WebhookStore(File(dir, "webhooks.json"), config.zone, config.webhookPublicUrl, ::log) }
     val approvals = if (config.operatorBrain != null) ApprovalGate(ApprovalStore(File(dir, "approvals.json"), ::log), config.operatorCwd?.let(::File), config.nickname, config.publishChannels, ::log) else null
     // tell_peer: the bot-to-bot 1:1 is the deterministic xor id, learned like any derived 1:1 and sent to through the normal path
     val peerLink = config.peers.takeIf { it.isNotEmpty() && config.operatorBrain != null }?.let { peers ->
@@ -123,7 +124,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             sendToConversation(session, config.allowlist, ensurePeerConversation(config.allowlist, session.identity, peer), text)
         }, log = ::log)
     }
-    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink, watches) }
+    val chatTools = toolServer?.let { ChatTools(it, config, session, previews, schedules, voice, notifier, approvals, peerLink, watches, webhooks) }
     suspend fun runOperatorBrain(cmd: String, prompt: String, attachments: List<Attachment>, lease: ToolLease?, session: String?, timeoutMs: Long = config.operatorTimeoutMs) =
         runBrain(Brain(cmd), prompt, timeoutMs, tier = Tier.OPERATOR, operatorCwd = config.operatorCwd, attachments = attachments, lease = lease, mcpGroup = config.operatorGroup, sessionFlags = session)
     val sessionStore = if (config.sessions) SessionStore(File(dir, "sessions.json"), config.sessionMaxTokens, config.sessionMaxTurns, config.sessionWarmMs) else null
@@ -229,6 +230,12 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     schedules?.let { log("schedules: ${it.activeCount()} active, timezone ${config.zone}") }
     watches?.let { log("watches: ${it.activeCount()} active; cmd: checks ${if (watchPrefix == null) "off (no claude operatorBrain to derive the brain user from)" else "run as ${watchPrefix.ifEmpty { "this user" }}"}") }
     approvals?.let { log(it.banner()) }
+    val webhookServer = webhooks?.let { store ->
+        runCatching {
+            WebhookServer(store, config.webhookBind, config.webhookPort!!, fire = { h, text -> processor.fireTriggered(Uuid.parse(h.conversation), h.creator, "webhook ${h.id}", "webhook ${h.id}", text) }, log = ::log).start()
+        }.onSuccess { log("webhooks on ${config.webhookBind}:${config.webhookPort} (POST /hook/<secret>, ${store.count()} hooks)${config.webhookPublicUrl?.let { u -> ", public URL $u" }.orEmpty()}") }
+            .onFailure { log("WARNING: webhook server could not listen on ${config.webhookBind}:${config.webhookPort}: ${it.message}") }.getOrNull()
+    }
     log("watching as ${session.identity} nickname=${config.nickname} bot=${config.bot} readReceipts=${config.sendsReceipts} transport=${config.transport.name.lowercase()} transcribe=${if (config.transcribe != null) "on" else "off"} tts=${if (config.tts != null) "on voice=${config.ttsReference?.let { "reference" } ?: config.ttsVoice} preset=${config.ttsPreset} replies=${if (config.voiceReplies) "mirror" else "off"} maxPerDay=${config.maxVoicePerDay}" else "off"} calls=${if (agentCalls != null) "on" else "off"} lastSeen=${cursor.position}")
     var poll = 0
     val waker = PollWaker()
@@ -325,6 +332,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
         log("stopping")
     } finally {
         toolServer?.close()
+        webhookServer?.close()
         agentCalls?.close()
         whisperServer?.close()
     }

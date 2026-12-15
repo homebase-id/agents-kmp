@@ -147,6 +147,10 @@ class AgentConfig(
     val peerAuto: Set<String> = emptySet(),
     // mailWatch=imaps://host/INBOX: new unread mail wakes an operator job in the owner's chat; null = off
     val mailWatch: MailWatchConfig? = null,
+    // webhookPort=: the agent serves POST /hook/<secret> there for brain-created webhooks; null = off
+    val webhookPort: Int? = null,
+    val webhookBind: String = DEFAULT_WEBHOOK_BIND,
+    val webhookPublicUrl: String? = null,
     val warnings: List<String> = emptyList(),
 ) {
     val nick = Nickname(nickname)
@@ -234,7 +238,7 @@ fun tierBanner(config: AgentConfig): List<String> = buildList {
         if (config.sessions) "operator sessions: on (warm=${config.sessionWarmMs?.let { "${it / 1000}s" } ?: "from cache ttl"}, maxTokens=${config.sessionMaxTokens}, maxTurns=${config.sessionMaxTurns}); changing operatorCwd or the brain's OS user invalidates them"
         else "operator sessions: off (${if (config.operatorBrain.contains(SESSION_PLACEHOLDER)) "operatorSession=off" else "no $SESSION_PLACEHOLDER in operatorBrain"})",
     )
-    if (config.operatorBrain != null) add("operator tools (per-run loopback MCP, this conversation only): ${chatToolNames(Tier.OPERATOR, peers = config.peers.isNotEmpty(), watches = true).joinToString(", ")}; edit_message and delete_message touch only this identity's own messages")
+    if (config.operatorBrain != null) add("operator tools (per-run loopback MCP, this conversation only): ${chatToolNames(Tier.OPERATOR, peers = config.peers.isNotEmpty(), watches = true, webhooks = config.webhookPort != null).joinToString(", ")}; edit_message and delete_message touch only this identity's own messages")
     if (config.videoFrames) add(if (DEFAULT_FFMPEG.available) "WARNING: videoFrames=true: untrusted video from chat is decoded by ffmpeg in this process's user (it can read the credentials); leave it off unless you accept that" else "videoFrames=true but ffmpeg/ffprobe are not on PATH, so only thumbnails are read")
     if ("search" in config.lockedTools) add("lockedTools=search: the brain may use Claude Code's WebSearch (runs on Anthropic's side; web calls are bounded by --max-turns $LOCKED_CHAT_MAX_TURNS, not by the $LOCKED_TOOL_CALL_CAP-call chat cap)")
     if ("fetch" in config.lockedTools) add("WARNING: lockedTools=fetch: WebFetch requests are made from THIS machine on behalf of any member who tags the bot, so a stranger's prompt can reach localhost (including the watcher's tool server), the LAN and the tailnet; enable only where the container's network blocks private ranges (bounded by --max-turns $LOCKED_CHAT_MAX_TURNS)")
@@ -413,7 +417,13 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         peers = peers,
         peerAuto = peerAuto.filterTo(LinkedHashSet()) { it in peers },
         mailWatch = mailWatch,
+        webhookPort = str("webhookPort")?.let { it.toIntOrNull()?.takeIf { p -> p in 1..65535 } ?: throw IllegalArgumentException("invalid webhookPort '$it': a port number 1-65535") }
+            ?.takeIf { str("operatorBrain") != null },
+        webhookBind = str("webhookBind") ?: DEFAULT_WEBHOOK_BIND,
+        webhookPublicUrl = str("webhookPublicUrl"),
         warnings = peerWarnings + listOfNotNull(
+            "WARNING: webhookPort needs operatorBrain (a webhook call runs an operator job); webhooks are off".takeIf { str("webhookPort") != null && str("operatorBrain") == null },
+            "WARNING: webhookBind=${str("webhookBind")} is not loopback: anyone who can reach it and knows a hook's secret path can start an operator job".takeIf { str("webhookPort") != null && str("webhookBind") != null && str("webhookBind") !in setOf("127.0.0.1", "localhost", "::1") },
             "WARNING: mailWatch must be an imaps:// URL with a host and mailbox, e.g. imaps://mail.example.com:993/INBOX; mail watch is off".takeIf { mailUrl != null && mailUri == null },
             "WARNING: mailWatch needs mailWatchUser; mail watch is off".takeIf { mailUri != null && str("mailWatchUser") == null },
             "WARNING: mailWatch needs operatorBrain and owner notifications (owner= in operators): new-mail jobs run in the owner's chat; mail watch is off".takeIf { mailUri != null && str("mailWatchUser") != null && mailWatch == null },

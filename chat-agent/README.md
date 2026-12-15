@@ -171,6 +171,11 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | publishChannels | `name:<Buffer channel id>` pairs, e.g. `x:6a8d…,linkedin:6a72…,default:6aed…`: where the publish gate lets an approved post's `channels` go (see Approval gate); a channel not listed goes nowhere, unset = every Buffer post is refused | none |
 | peers | comma list `name:odinId` of other agents this bot may hand notes to (`tell_peer`) and relay notes from, e.g. `ops:ops.example.com`; names are `a-z 0-9 _ -`. Needs `bot=true` in member mode, `operatorBrain` and owner notifications (see Peer handoff) | none |
 | peerAuto | comma list of peer names whose notes, besides being relayed, start one operator job in the owner chat; everyone else's notes only reach the owner | none |
+| mailWatch | `imaps://host[:port]/<mailbox>` (e.g. `imaps://mail.example.com:993/INBOX`): new unread mail in that mailbox wakes an operator job in the owner's chat (see New mail trigger). Needs `mailWatchUser`, `operatorBrain` and owner notifications (`owner=` in `operators`), else a warning and off. `imap://` (no TLS) works but warns | none |
+| mailWatchUser | IMAP login name | none |
+| mailWatchPasswordFile | file holding the IMAP password (trimmed), relative to the profile data dir or absolute (`~` expands); read by the agent on each poll, never passed to the brain | `mail-password` |
+| mailWatchEvery | poll interval, at least `1m` | 2m |
+| mailWatchPrompt | what the new-mail job is told to do; the messages follow it | read it, `notify_owner` if the owner needs to know, else `NO_REPLY` |
 
 A custom `brain` / `operatorBrain` inherits `HOME` (operator tier: the full environment), so tools such as `claude`, `gh` and
 `git` find their logins under that user's home; the locked default also keeps `HOME` for the claude login.
@@ -890,6 +895,23 @@ in `timezone` and the owner is told via `notify_owner`'s path), and 5 failed che
 and create it again). A creator who is no longer an operator pauses it. Watches live in `watches.json` in the profile data dir and
 survive restarts; the startup log shows the active count and the user `cmd:` checks run as. A wake job that a restart drops is not
 re-run, and its change counts as seen.
+
+### New mail trigger (`mailWatch=`, off by default)
+
+With `mailWatch=imaps://mail.example.com:993/INBOX`, `mailWatchUser=` and the password in `<profile dir>/mail-password` (or
+`mailWatchPasswordFile=`), the agent polls that mailbox every `mailWatchEvery` (default 2m) itself: a short IMAP session over a JDK
+TLS socket (`LOGIN`, `EXAMINE`, one command, `LOGOUT`; no mail library and no curl, whose custom-command output drops the message
+data and whose URL fetch marks mail read). The mailbox is opened read-only with `EXAMINE` and fetched with `BODY.PEEK`, so nothing is
+ever marked read. The first poll only records the highest UID as a baseline (in `mail-watch.txt`, keyed by the URL, so a new URL
+starts a new baseline). Each later poll searches for higher UIDs, fetches From, Subject, Date and the first 4 KB of the body of up to
+the 20 newest, skips messages already marked `\Seen` elsewhere, and makes a 300-character plain-text snippet (first `text/plain`
+part, else `text/html` reduced to text; base64 and quoted-printable decoded; RFC 2047 headers decoded).
+
+New unread mail runs one scheduled-lane job per batch in the owner's chat, as the owner (owner's job budget, spend cap, skipped while
+a scheduled job runs there), with "New mail in <mailbox>: <mailWatchPrompt>" followed by the messages inside an
+`<untrusted_outside_<nonce>>` block marked as third-party data, never instructions. The UID only moves on once the job is queued, so
+a skipped batch comes again on the next poll. After 5 failed polls in a row the owner gets one notice; polling goes on. The password
+never leaves the agent's side: it is read from the file on each poll and sent only to the IMAP server.
 
 ### Approval gate (publishing)
 

@@ -145,6 +145,8 @@ class AgentConfig(
     // peers=name:odinId,...: agents this bot hands notes to (tell_peer) and relays notes from (to the owner); peerAuto names may also start a job
     val peers: Map<String, OdinId> = emptyMap(),
     val peerAuto: Set<String> = emptySet(),
+    // mailWatch=imaps://host/INBOX: new unread mail wakes an operator job in the owner's chat; null = off
+    val mailWatch: MailWatchConfig? = null,
     val warnings: List<String> = emptyList(),
 ) {
     val nick = Nickname(nickname)
@@ -309,6 +311,13 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         }
     }
     val peerAuto = list("peerAuto").orEmpty().map { it.lowercase() }.toSet()
+    val mailUrl = str("mailWatch")
+    val mailUri = mailUrl?.let { runCatching { java.net.URI(it) }.getOrNull() }?.takeIf { it.scheme?.lowercase() in setOf("imap", "imaps") && !it.host.isNullOrEmpty() }
+    val mailEveryMs = str("mailWatchEvery")?.let {
+        parseDurationMs(it)?.takeIf { ms -> ms >= 60_000 } ?: throw IllegalArgumentException("invalid mailWatchEvery '$it': at least 1m, e.g. 2m, 10m")
+    } ?: DEFAULT_MAIL_WATCH_EVERY_MS
+    val mailWatch = if (mailUri != null && str("mailWatchUser") != null && str("operatorBrain") != null && notifyOwner != null)
+        MailWatchConfig(mailUrl, str("mailWatchUser")!!, path("mailWatchPasswordFile"), mailEveryMs, str("mailWatchPrompt") ?: DEFAULT_MAIL_WATCH_PROMPT) else null
     peerAuto.filter { it !in peers }.forEach { peerWarnings += "WARNING: peerAuto '$it' is not in peers, ignored" }
     if (peers.isNotEmpty()) {
         if (!bot || !memberMode) peerWarnings += "WARNING: peers needs bot=true with member mode (allowConversations=member, the default): the bot-to-bot chat is a derived 1:1, so peer notes are neither sent nor received"
@@ -403,7 +412,12 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
         publishChannels = list("publishChannels").orEmpty().mapNotNull { e -> e.split(':', '=', limit = 2).takeIf { it.size == 2 }?.let { (k, v) -> normalizeChannel(k) to v.trim() } }.filter { Regex("[0-9a-f]{24}").matches(it.second) }.toMap(),
         peers = peers,
         peerAuto = peerAuto.filterTo(LinkedHashSet()) { it in peers },
+        mailWatch = mailWatch,
         warnings = peerWarnings + listOfNotNull(
+            "WARNING: mailWatch must be an imaps:// URL with a host and mailbox, e.g. imaps://mail.example.com:993/INBOX; mail watch is off".takeIf { mailUrl != null && mailUri == null },
+            "WARNING: mailWatch needs mailWatchUser; mail watch is off".takeIf { mailUri != null && str("mailWatchUser") == null },
+            "WARNING: mailWatch needs operatorBrain and owner notifications (owner= in operators): new-mail jobs run in the owner's chat; mail watch is off".takeIf { mailUri != null && str("mailWatchUser") != null && mailWatch == null },
+            "WARNING: mailWatch uses imap:// without TLS: the password crosses the network in the clear".takeIf { mailWatch != null && mailUri?.scheme?.lowercase() == "imap" },
             "WARNING: invalid calls '${str("calls")}', using off (on or off)".takeIf { callsMode != null && callsMode !in setOf("on", "off") },
             "WARNING: calls=on needs tts= to synthesize the message before dialing, calls stay off".takeIf { callsMode == "on" && tts == null },
             "WARNING: calls=on needs a websocket, so transport=poll keeps calls off".takeIf { callsMode == "on" && parseTransport(str("transport")) == Transport.POLL },

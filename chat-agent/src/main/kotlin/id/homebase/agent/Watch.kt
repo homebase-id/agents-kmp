@@ -111,6 +111,11 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
     val schedules = if (config.operatorBrain != null) ScheduleStore(File(dir, "schedules.json"), config.zone, config.scheduleCatchUpMs, log = ::log) else null
     val watchPrefix = brainShellPrefix(config.operatorBrain)
     val watches = if (config.operatorBrain != null) WatchStore(File(dir, "watches.json"), config.zone, cmdAllowed = watchPrefix != null, log = ::log) else null
+    val mailWatcher = config.mailWatch?.takeIf { notifier != null }?.let { m ->
+        val password = File(m.passwordFile ?: "mail-password").let { if (it.isAbsolute) it else File(dir, it.path) }
+        if (!password.isFile) log("WARNING: mail watch password file ${password.path} is missing; polls fail until it exists")
+        MailWatcher(m, password, File(dir, "mail-watch.txt"), ::log)
+    }
     val approvals = if (config.operatorBrain != null) ApprovalGate(ApprovalStore(File(dir, "approvals.json"), ::log), config.operatorCwd?.let(::File), config.nickname, config.publishChannels, ::log) else null
     // tell_peer: the bot-to-bot 1:1 is the deterministic xor id, learned like any derived 1:1 and sent to through the normal path
     val peerLink = config.peers.takeIf { it.isNotEmpty() && config.operatorBrain != null }?.let { peers ->
@@ -273,6 +278,25 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
                     log("watch error: ${e.message}")
                 }
                 delay(WATCH_TICK_MS)
+            }
+        }
+        if (mailWatcher != null && notifier != null) launch {
+            val m = config.mailWatch!!
+            log("mail watch: ${m.mailbox} as ${m.user} every ${m.everyMs / 1000}s; new unread mail wakes a job in the owner's chat")
+            while (true) {
+                try {
+                    mailWatcher.poll()?.let { batch ->
+                        val owner = notifier.ownerConversation()
+                        if (owner == null) log("mail watch: no chat with the owner yet, retrying next poll")
+                        else if (processor.fireTriggered(owner, notifier.owner.toString(), "mail watch", "mail", mailWakeText(m.mailbox, m.prompt, batch)) == Fired.QUEUED) mailWatcher.commit(batch.highestUid)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("mail watch error: ${e.message}")
+                    if (mailWatcher.failures == MAIL_FAILURES_BEFORE_NOTICE) notifier.notify("Mail watch has failed $MAIL_FAILURES_BEFORE_NOTICE times in a row: ${e.message?.oneLine(200)}", Urgency.INFO, "mail watch")
+                }
+                delay(m.everyMs)
             }
         }
         while (true) {

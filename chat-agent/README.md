@@ -162,6 +162,7 @@ message file ids), once per message (`receipts.txt`, bounded), best-effort in th
 | ownerCallAfter | how long an urgent notice may go unanswered before the bot places a call, e.g. `10m` | 10m |
 | maxOwnerCallsPerDay | calls placed to the owner in any 24 h, persisted in `owner-calls.txt`; 0 turns calls off | 3 |
 | ownerQuietHours | `HH:MM-HH:MM` in `timezone` (may wrap midnight), none by default. No voice notes for attention notices in it, and no calls unless `urgentOverridesQuiet` | none |
+| digestAt | `HH:MM` in `timezone`: `notify_owner` items with urgency `digest` are collected into one daily message to the owner then (at quiet-hours end when `HH:MM` falls in `ownerQuietHours`). Unset, `digest` sends at once like `info` | none |
 | urgentOverridesQuiet | `true` lets urgent notices voice and call during quiet hours; `false` skips them (the text still goes) | true |
 | notifyJobsAfter | a job in a conversation the owner is not in is announced to the owner when it failed or took at least this long; jobs in conversations the owner is in are never re-announced (only a failed scheduled run is) | 2m |
 | voiceReplies | `off` or `mirror`: answer a voice-note trigger with a voice note, text as its caption | off |
@@ -316,9 +317,17 @@ Set `owner=<odinId>` and list the same id in `operators`, with an `operatorBrain
 person (a direct conversation whose members are exactly the bot and the owner; never note-to-self, which is the bot's own).
 With no such chat it logs `owner has no 1:1 with the bot` and the tool returns an error. Start the chat from the owner's side once.
 
-- Operator brain tool `notify_owner(text, urgency=info|attention|urgent, path?)`: operator tier only, a locked run never gets it.
-  Text up to 1500 characters, tagged like any bot message, at most 6 calls per hour across all runs. `path` is a file inside
+- Operator brain tool `notify_owner(text, urgency=digest|info|attention|urgent, path?)`: operator tier only, a locked run never gets it.
+  Text up to 1500 characters, tagged like any bot message, at most 6 sent notices per hour across all runs (digest items do not count). `path` is a file inside
   `mcpFilesDir` and goes after the text as an image or file, an `.mp4` as a video, or audio as a voice note.
+- `digest` (with `digestAt=` set) sends nothing now: the text, the `path` if any, the source conversation and the time go into
+  `digest.json` in the profile data dir (at most 50 items). At `digestAt` the owner gets one message, "Daily digest (N):" with the
+  items numbered, each with its time (HH:MM) and text cut at 300 characters, and an attachment named on a `file:` line (not sent);
+  then the queue is cleared. Nothing is sent when it is empty. A `digestAt` inside `ownerQuietHours` moves to the end of quiet hours,
+  and no digest goes out during quiet hours. The queue and the last day sent survive a restart: if the agent was down at `digestAt`,
+  the digest goes out at the next tick that day. The owner can send `digest` (or `@<nick> digest`) in their 1:1 with the bot to get
+  the pending digest now. Without `digestAt`, `digest` is sent at once like `info`. The tool description tells the brain to use
+  `digest` for FYIs and `info`/`attention`/`urgent` only when the owner should be interrupted.
 - `info` sends the text. `attention` adds a voice note when `tts=` is set and it is not quiet hours. `urgent` sends the text, adds
   the voice note, and records an escalation (`escalations.json`, one per source, a new urgent from the same source replaces it).
 - If the owner has not written in that chat `ownerCallAfter` after an urgent notice, the bot calls them (budget `maxOwnerCallsPerDay`,

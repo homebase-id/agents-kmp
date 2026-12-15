@@ -6,7 +6,7 @@ import java.security.SecureRandom
 const val HISTORY_LIMIT = 10
 private const val MESSAGE_CODEPOINTS = 1000
 const val NOTIFY_PROMPT_LINE =
-    "When you are blocked on a decision only the owner can make, call notify_owner with urgency attention; use urgency urgent only for something that cannot wait (prod down, data at risk, a deadline)."
+    "When you are blocked on a decision only the owner can make, call notify_owner with urgency attention; use urgency urgent only for something that cannot wait (prod down, data at risk, a deadline); FYIs that need nothing from the owner go in urgency digest."
 // operator chat jobs only (never scheduled): the brain says what it is doing on long work, so the generic late ack rarely fires
 const val RESTARTED_PROMPT_LINE =
     "You were restarted in the middle of this request and this is a re-run. Check the history for what you already sent or did (messages, approval requests, posts) and do not repeat it; carry on from there. View-once or ephemeral attachments from the original request are gone; if you need one, ask for it again."

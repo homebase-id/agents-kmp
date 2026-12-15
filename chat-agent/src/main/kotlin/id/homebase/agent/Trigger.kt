@@ -151,6 +151,8 @@ class AgentConfig(
     val webhookPort: Int? = null,
     val webhookBind: String = DEFAULT_WEBHOOK_BIND,
     val webhookPublicUrl: String? = null,
+    // digestAt=HH:MM: notify_owner urgency digest is collected into one daily message then; null = digest sends at once like info
+    val digestAt: java.time.LocalTime? = null,
     val warnings: List<String> = emptyList(),
 ) {
     val nick = Nickname(nickname)
@@ -228,7 +230,7 @@ fun tierBanner(config: AgentConfig): List<String> = buildList {
             add("WARNING: group membership grants machine access: every current member of an operator room can run operatorBrain here (full env, unfiltered history); membership is re-read each discovery")
         }
     }
-    if (config.notifyOwner != null && config.operatorBrain != null) add("owner notifications: on for ${config.notifyOwner} (notify_owner tool, job results, escalation to a call after ${config.ownerCallAfterMs / 60_000}m without a reply, at most ${config.maxOwnerCallsPerDay} calls/day, quiet hours ${config.ownerQuietHours?.let { "${it.start}-${it.end}" } ?: "none"}, urgent overrides quiet=${config.urgentOverridesQuiet}); text stays inside Homebase")
+    if (config.notifyOwner != null && config.operatorBrain != null) add("owner notifications: on for ${config.notifyOwner} (notify_owner tool, job results, escalation to a call after ${config.ownerCallAfterMs / 60_000}m without a reply, at most ${config.maxOwnerCallsPerDay} calls/day, quiet hours ${config.ownerQuietHours?.let { "${it.start}-${it.end}" } ?: "none"}, digest ${config.digestAt ?: "off"}, urgent overrides quiet=${config.urgentOverridesQuiet}); text stays inside Homebase")
     if (config.peers.isNotEmpty()) add("peers: ${config.peers.entries.joinToString(", ") { "${it.key}=${it.value}" }}; $PEER_TOOL for operator jobs (at most $PEER_NOTES_PER_DAY notes/day per peer each way); a peer's note in the bot-to-bot chat is relayed to the owner, never a trigger; auto=${config.peerAuto.joinToString(",").ifEmpty { "none" }} (their notes also start one operator job in the owner chat)")
     if (config.listenRooms.isNotEmpty()) {
         add("WARNING: listenRooms: the locked brain reads every message in ${config.listenRooms.joinToString(", ")} and may reply without being tagged (at most once per ${config.listenCooldownMs / 1000}s per room, PASS stays silent); in a room of operators only it just triages and JOIN hands the message to the operator brain, elsewhere unprompted runs never get the operator tier")
@@ -421,6 +423,10 @@ fun parseConfig(text: String, owner: OdinId, profile: String = ""): AgentConfig 
             ?.takeIf { str("operatorBrain") != null },
         webhookBind = str("webhookBind") ?: DEFAULT_WEBHOOK_BIND,
         webhookPublicUrl = str("webhookPublicUrl"),
+        digestAt = str("digestAt")?.let {
+            Regex("(\\d{1,2}):(\\d{2})").matchEntire(it.trim())?.let { m -> runCatching { java.time.LocalTime.of(m.groupValues[1].toInt(), m.groupValues[2].toInt()) }.getOrNull() }
+                ?: throw IllegalArgumentException("invalid digestAt '$it': use HH:MM, e.g. 18:00")
+        },
         warnings = peerWarnings + listOfNotNull(
             "WARNING: webhookPort needs operatorBrain (a webhook call runs an operator job); webhooks are off".takeIf { str("webhookPort") != null && str("operatorBrain") == null },
             "WARNING: webhookBind=${str("webhookBind")} is not loopback: anyone who can reach it and knows a hook's secret path can start an operator job".takeIf { str("webhookPort") != null && str("webhookBind") != null && str("webhookBind") !in setOf("127.0.0.1", "localhost", "::1") },

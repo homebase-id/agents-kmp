@@ -540,13 +540,18 @@ class WatchProcessor(
         }
     }
 
-    // the owner's bare "goals" in their 1:1 with the bot: answered here, never by the brain ("" = handled, nothing to say)
+    // the owner's bare "goals" / "digest" in their 1:1 with the bot: answered here, never by the brain ("" = handled, nothing to say)
     private suspend fun ownerCommand(msg: ChatMsg): String? {
         val n = notifier ?: return null
         if (msg.sender != n.owner || msg.conversationId != n.ownerConversation()) return null
         return when (ownerCommandWord(msg.text, config.nickname)) {
             "goals" -> goals?.let { g ->
                 g.open().joinToString("\n") { "${allow.title(Uuid.parse(it.conversation)) ?: it.conversation.take(ID_PREFIX)}: ${g.describe(it)}" }.ifEmpty { "no open goals" }
+            }
+            "digest" -> when {
+                n.digestAt == null -> "the daily digest is off (set digestAt=HH:MM)"
+                n.sendDigest() -> ""
+                else -> "the digest is empty"
             }
             else -> null
         }

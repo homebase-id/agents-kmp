@@ -90,6 +90,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
             calls = CallBudget(File(dir, "owner-calls.txt"), config.maxOwnerCallsPerDay),
             prefix = config.replyPrefix,
             log = ::log,
+            digest = config.digestAt?.let { DigestQueue(File(dir, "digest.json"), it, ::log) },
         )
     }
     val jobs = config.operatorBrain?.let {
@@ -269,6 +270,7 @@ suspend fun watch(profile: String, verbose: Boolean = false) {
                 try {
                     processor.fireDue()
                     processor.fireGoals()
+                    notifier?.digestTick()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

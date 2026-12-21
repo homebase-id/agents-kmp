@@ -569,6 +569,47 @@ class JobsTest {
         assertFalse(r.texts().any { it.startsWith("Got it.") }, r.texts().toString())
     }
 
+    // a stand-in for claude stream-json with background work (events as claude 2.1 emits them): the first turn starts a
+    // background task and ends; a message sent meanwhile gets its own turn; the task finishing wakes the final turn
+    private fun fakeBackgroundBrain(ready: File): String {
+        val script = File.createTempFile("brain", ".sh")
+        script.writeText(
+            """
+            read first
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_agent"}]}'
+            echo '{"type":"result","is_error":false,"result":"Researching in the background","session_id":"s1"}'
+            touch ${ready.absolutePath}
+            read second
+            word=${'$'}(printf '%s' "${'$'}second" | grep -o 'BTW[A-Z0-9]*' | head -1)
+            printf '{"type":"result","is_error":false,"result":"answered %s","session_id":"s1"}\n' "${'$'}word"
+            echo '{"type":"result","is_error":false,"result":"NO_REPLY","session_id":"s1"}'
+            echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}'
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+            echo '{"type":"result","is_error":false,"result":"final DONE","session_id":"s1"}'
+            cat >/dev/null
+            """.trimIndent(),
+        )
+        return "sh ${script.absolutePath}"
+    }
+
+    @Test
+    fun backgroundWorkKeepsTheRunOpenAndEachTurnReplies() = runBlocking<Unit> {
+        val ready = File.createTempFile("ready", "").also { it.delete() }
+        val cmd = fakeBackgroundBrain(ready)
+        val r = rig(steer = true) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR) }
+        r.say(dm, op, "@agent long task")
+        until("ready") { ready.exists() }
+        assertEquals(listOf("steered"), r.say(dm, op, "@agent btw BTWQ").values.toList(), "the run outlived its first result")
+        until("final") { "final DONE" in r.texts() }
+        val said = r.texts().filter { it in setOf("Researching in the background", "answered BTWQ", "final DONE", "NO_REPLY") }
+        assertEquals(listOf("Researching in the background", "answered BTWQ", "final DONE"), said, r.texts().toString())
+        assertEquals(1, r.started.size, "no follow-up job")
+        assertEquals(0, backgroundTasks("""{"type":"system","subtype":"background_tasks_changed","tasks":[]}"""))
+        assertEquals(null, backgroundTasks("""{"type":"result","result":"background_tasks_changed"}"""))
+        val run = listOf(0.25, 0.5, 1.0).joinToString("\n") { """{"type":"result","is_error":false,"result":"r","session_id":"s1","total_cost_usd":$it}""" }
+        assertEquals(1.75, (parseStreamResult(run, sessions = true) as BrainOutcome.Output).session?.cost, "a run costs the sum of its turns")
+    }
+
     // a stand-in for claude stream-json that runs one tool until interrupted: the control_request ends it with claude's
     // error_during_execution result (no text, the session id kept) and exit 1 once stdin closes
     private fun fakeInterruptibleBrain(ready: File): String {

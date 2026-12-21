@@ -43,6 +43,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -513,6 +514,14 @@ fun streamJsonInput(prompt: String, attachments: List<Attachment>): String {
     return message.toString() + "\n"
 }
 
+// {"type":"system","subtype":"background_tasks_changed","tasks":[...]}: how many background tasks still run, or null for other lines
+fun backgroundTasks(line: String): Int? {
+    if (!line.contains("\"background_tasks_changed\"")) return null
+    val o = runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null
+    if (o["subtype"]?.jsonPrimitive?.contentOrNull != "background_tasks_changed") return null
+    return (o["tasks"] as? kotlinx.serialization.json.JsonArray)?.size ?: 0
+}
+
 fun isResultEvent(line: String) = line.contains("\"result\"") &&
     runCatching { OdinSystemSerializer.json.parseToJsonElement(line).jsonObject["type"]?.jsonPrimitive?.contentOrNull == "result" }.getOrDefault(false)
 
@@ -544,7 +553,12 @@ fun stoppedSession(stdout: String): SessionUsage? = lastResultEvent(stdout)?.let
 
 // sessions = read the session id, usage and notes from the result event, as from --output-format json
 fun parseStreamResult(stdout: String, sessions: Boolean = false): BrainOutcome {
-    val result = lastResultEvent(stdout) ?: return BrainOutcome.Failed("no result from brain")
+    val last = lastResultEvent(stdout) ?: return BrainOutcome.Failed("no result from brain")
+    // each turn's result (a run with background work has several) costs only that turn: the run costs their sum
+    val costs = stdout.lineSequence().filter(::isResultEvent).mapNotNull {
+        runCatching { OdinSystemSerializer.json.parseToJsonElement(it).jsonObject["total_cost_usd"]?.jsonPrimitive?.doubleOrNull }.getOrNull()
+    }.toList()
+    val result = if (costs.size > 1) JsonObject(last + ("total_cost_usd" to JsonPrimitive(costs.sum()))) else last
     if (sessions) parseSessionOutput(result.toString())?.let { return it }
     val text = result["result"]?.jsonPrimitive?.contentOrNull.orEmpty()
     return if (result["is_error"]?.jsonPrimitive?.booleanOrNull == true) BrainOutcome.Failed(text.ifEmpty { "brain error" }) else BrainOutcome.Output(text)

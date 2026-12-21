@@ -134,7 +134,9 @@ internal fun killGroup(pid: Long) {
 }
 
 // a chat job's live run (operatorSteer=true), carried in the coroutine context: the brain streams with stdin held open and
-// operator messages sent while it works are written to it as stream-json user turns, picked up at the next tool boundary
+// operator messages sent while it works are written to it as stream-json user turns, picked up at the next tool boundary.
+// A result while background tasks (subagents, commands) still run is not the end: its text goes to onTurn, the brain idles
+// (so a new message starts a turn at once) and is woken as each task finishes; the run ends at a result with none left.
 class Steer : AbstractCoroutineContextElement(Steer) {
     companion object Key : CoroutineContext.Key<Steer>
 
@@ -149,6 +151,10 @@ class Steer : AbstractCoroutineContextElement(Steer) {
         private set
     // kills the run's process group: the fallback when an interrupt gets no result in time
     @Volatile internal var kill: (() -> Unit)? = null
+    // the text of each result given while background tasks still run (not the final one, which the job delivers)
+    @Volatile var onTurn: ((String) -> Unit)? = null
+    // claude's background_tasks_changed: tasks still running
+    @Volatile private var background = false
 
     // the stream-json control interrupt (as Esc in Claude Code); false = no live run to interrupt
     @Synchronized
@@ -165,7 +171,10 @@ class Steer : AbstractCoroutineContextElement(Steer) {
 
     internal fun observe(line: String) {
         streamStep(line)?.let { step = it }
-        if (isResultEvent(line)) close()
+        backgroundTasks(line)?.let { background = it > 0 }
+        if (!isResultEvent(line)) return
+        if (!background || interrupted) return close()
+        (parseStreamResult(line) as? BrainOutcome.Output)?.stdout?.trim()?.takeIf { it.isNotEmpty() && it != NO_REPLY }?.let { onTurn?.invoke(it) }
     }
 
     // false = the run already gave its result (or stdin broke): the caller makes a follow-up job instead

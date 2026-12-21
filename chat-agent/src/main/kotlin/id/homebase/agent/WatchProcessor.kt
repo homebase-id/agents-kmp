@@ -6,6 +6,7 @@ import id.homebase.chat.services.ChatProtocol
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
@@ -682,7 +683,17 @@ class WatchProcessor(
                 live = lease
                 try {
                     prepared = preparePrompt(all, conversation, history(conversation), Tier.OPERATOR, awayMode = false, held = held, progress = schedule == null && handoff == null && lease != null, handoff = handoff, restarted = attempt > 0, steering = steer != null)
-                    withContext(steer ?: EmptyCoroutineContext) { runOperator(conversation, prepared, lease, scheduled = schedule != null) }.also {
+                    // what the run says at the end of a turn while background work goes on: sent in order, before the final reply
+                    val turns = Channel<String>(Channel.UNLIMITED)
+                    steer?.onTurn = { turns.trySend(it) }
+                    coroutineScope {
+                        launch { for (t in turns) safeReply(conversation, t) }
+                        try {
+                            withContext(steer ?: EmptyCoroutineContext) { runOperator(conversation, prepared, lease, scheduled = schedule != null) }
+                        } finally {
+                            turns.close()
+                        }
+                    }.also {
                         produced = (it as? BrainOutcome.Output)?.files.orEmpty()
                         carded = it is BrainOutcome.Output && (lease?.cards ?: 0) > 0
                     }

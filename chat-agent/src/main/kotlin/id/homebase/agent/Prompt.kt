@@ -18,7 +18,7 @@ const val ONE_SHOT_PROMPT_LINE =
     "This run ends the moment you give your final answer. You are not woken when a background subagent or command finishes, and its results are lost. Wait for every subagent and background task to finish (run subagents in the foreground) before your final answer, NO_REPLY included."
 // chat jobs with operatorSteer: messages sent while the job runs arrive as new user turns mid-run
 const val STEER_PROMPT_LINE =
-    "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and acknowledge one briefly only if it changes the plan. Run long subagents in the background so new messages can reach you."
+    "The owner may send more messages while you work; they arrive mid-run as new user messages. Follow them (add to the task, change course or stop) and answer any question or side topic straight away. Run heavy work (research, many files, long drafting) as background subagents or background commands and end your turn while they run: that keeps you free to answer new messages, and you are woken as each one finishes. Every turn's closing text is sent to the chat, so end a turn with exactly NO_REPLY when there is nothing new to say. The run ends at a turn you close with nothing left running in the background."
 // operator tier with chat tools: names over ids, replies that thread, and reply-to-approve
 const val REFERENCE_PROMPT_LINE =
     "Refer to posts and other items by their name (title or topic), never by an internal id alone. When you answer or follow up on one specific earlier message or card, pass its id as send_message's replyToId. Operators can decide an approval request by replying yes, no or always to its card."

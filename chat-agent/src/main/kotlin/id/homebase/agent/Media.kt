@@ -559,7 +559,11 @@ fun parseStreamResult(stdout: String, sessions: Boolean = false): BrainOutcome {
         runCatching { OdinSystemSerializer.json.parseToJsonElement(it).jsonObject["total_cost_usd"]?.jsonPrimitive?.doubleOrNull }.getOrNull()
     }.toList()
     val result = if (costs.size > 1) JsonObject(last + ("total_cost_usd" to JsonPrimitive(costs.sum()))) else last
-    if (sessions) parseSessionOutput(result.toString())?.let { return it }
+    if (sessions) {
+        // the newest notes win: the last turn may have none when an earlier one (background work still running) left them
+        val notes = stdout.lineSequence().filter(::isResultEvent).mapNotNull { (parseSessionOutput(it) as? BrainOutcome.Output)?.session?.notes }.lastOrNull()
+        parseSessionOutput(result.toString(), notes)?.let { return it }
+    }
     val text = result["result"]?.jsonPrimitive?.contentOrNull.orEmpty()
     return if (result["is_error"]?.jsonPrimitive?.booleanOrNull == true) BrainOutcome.Failed(text.ifEmpty { "brain error" }) else BrainOutcome.Output(text)
 }

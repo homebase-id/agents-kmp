@@ -153,6 +153,8 @@ class Steer : AbstractCoroutineContextElement(Steer) {
     @Volatile internal var kill: (() -> Unit)? = null
     // the text of each result given while background tasks still run (not the final one, which the job delivers)
     @Volatile var onTurn: ((String) -> Unit)? = null
+    // the run keeps a session, so its replies may end with NOTES: (never part of the text)
+    @Volatile internal var sessions = false
     // claude's background_tasks_changed: tasks still running
     @Volatile private var background = false
 
@@ -174,7 +176,7 @@ class Steer : AbstractCoroutineContextElement(Steer) {
         backgroundTasks(line)?.let { background = it > 0 }
         if (!isResultEvent(line)) return
         if (!background || interrupted) return close()
-        (parseStreamResult(line) as? BrainOutcome.Output)?.stdout?.trim()?.takeIf { it.isNotEmpty() && it != NO_REPLY }?.let { onTurn?.invoke(it) }
+        (parseStreamResult(line, sessions) as? BrainOutcome.Output)?.stdout?.trim()?.takeIf { classifyReply(it).kind != ReplyKind.SILENT }?.let { onTurn?.invoke(it) }
     }
 
     // false = the run already gave its result (or stdin broke): the caller makes a follow-up job instead
@@ -233,6 +235,7 @@ suspend fun runBrain(
         val env = (if (files.isEmpty()) emptyMap() else mapOf("CHAT_AGENT_ATTACHMENTS" to files.joinToString("\n") { it.absolutePath })) +
             (if (lease != null && mcpConfig != null) mcpEnvironment(lease, mcpConfig) else emptyMap())
         val steer = currentCoroutineContext()[Steer]?.takeIf { tier == Tier.OPERATOR }
+        steer?.sessions = sessionFlags != null
         val stream = steer != null || (brain.streamJson && attachments.any { it.modelBlock })
         val ephemeral = attachments.any { it.ephemeral }
         val placeholders = buildMap {

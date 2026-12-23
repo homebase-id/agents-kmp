@@ -73,7 +73,7 @@ fun splitNotes(reply: String): Pair<String, String?> {
 
 private fun JsonObject.long(key: String) = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
 
-fun parseSessionOutput(stdout: String): BrainOutcome? {
+fun parseSessionOutput(stdout: String, earlierNotes: String? = null): BrainOutcome? {
     val root = runCatching { Json.parseToJsonElement(stdout.trim()) }.getOrNull() as? JsonObject ?: return null
     val result = (root["result"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
     if ((root["is_error"] as? JsonPrimitive)?.booleanOrNull == true) return BrainOutcome.Failed(result.lineSequence().firstOrNull().orEmpty().ifBlank { "brain reported an error" })
@@ -87,7 +87,7 @@ fun parseSessionOutput(stdout: String): BrainOutcome? {
     val usageOut = SessionUsage(
         id, usage.long("input_tokens"), usage.long("cache_read_input_tokens"), usage.long("cache_creation_input_tokens"), usage.long("output_tokens"),
         last.long("input_tokens") + last.long("cache_creation_input_tokens") + last.long("cache_read_input_tokens"),
-        (root["total_cost_usd"] as? JsonPrimitive)?.doubleOrNull, longTtl, notes,
+        (root["total_cost_usd"] as? JsonPrimitive)?.doubleOrNull, longTtl, notes ?: earlierNotes,
     )
     return BrainOutcome.Output(text, session = usageOut)
 }

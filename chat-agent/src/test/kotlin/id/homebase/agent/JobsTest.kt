@@ -582,7 +582,7 @@ class JobsTest {
             read second
             word=${'$'}(printf '%s' "${'$'}second" | grep -o 'BTW[A-Z0-9]*' | head -1)
             printf '{"type":"result","is_error":false,"result":"answered %s","session_id":"s1"}\n' "${'$'}word"
-            echo '{"type":"result","is_error":false,"result":"NO_REPLY","session_id":"s1"}'
+            printf '%s\n' '{"type":"result","is_error":false,"result":"NO_REPLY\n\nNOTES:\n- secret state","session_id":"s1"}'
             echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}'
             echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
             echo '{"type":"result","is_error":false,"result":"final DONE","session_id":"s1"}'
@@ -596,13 +596,16 @@ class JobsTest {
     fun backgroundWorkKeepsTheRunOpenAndEachTurnReplies() = runBlocking<Unit> {
         val ready = File.createTempFile("ready", "").also { it.delete() }
         val cmd = fakeBackgroundBrain(ready)
-        val r = rig(steer = true) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR) }
+        val r = rig(steer = true) { p -> runBrain(Brain(cmd), p, timeoutMs = 10_000, tier = Tier.OPERATOR, sessionFlags = JSON_OUTPUT_FLAG) }
         r.say(dm, op, "@agent long task")
         until("ready") { ready.exists() }
         assertEquals(listOf("steered"), r.say(dm, op, "@agent btw BTWQ").values.toList(), "the run outlived its first result")
         until("final") { "final DONE" in r.texts() }
         val said = r.texts().filter { it in setOf("Researching in the background", "answered BTWQ", "final DONE", "NO_REPLY") }
         assertEquals(listOf("Researching in the background", "answered BTWQ", "final DONE"), said, r.texts().toString())
+        assertFalse(r.texts().any { "NO_REPLY" in it || "NOTES:" in it }, r.texts().toString())
+        val noted = """{"type":"result","is_error":false,"result":"NO_REPLY\nNOTES:\n- kept","session_id":"s1"}""" + "\n" + """{"type":"result","is_error":false,"result":"done","session_id":"s1"}"""
+        assertEquals("- kept", (parseStreamResult(noted, sessions = true) as BrainOutcome.Output).session?.notes, "notes from an earlier turn survive")
         assertEquals(1, r.started.size, "no follow-up job")
         assertEquals(0, backgroundTasks("""{"type":"system","subtype":"background_tasks_changed","tasks":[]}"""))
         assertEquals(null, backgroundTasks("""{"type":"result","result":"background_tasks_changed"}"""))

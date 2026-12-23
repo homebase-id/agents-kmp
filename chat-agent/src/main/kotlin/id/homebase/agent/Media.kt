@@ -1,32 +1,38 @@
 package id.homebase.agent
 
-import id.homebase.api.client.drives.SystemDriveConstants
-import id.homebase.api.client.drives.files.DescriptorContent
 import id.homebase.api.client.ByteApiResponse
 import id.homebase.api.client.OdinApiProviderBase
 import id.homebase.api.client.PayloadTooLargeException
-import io.ktor.client.request.bearerAuth
-import io.ktor.client.request.get
-import io.ktor.client.request.url
+import id.homebase.api.client.drives.SystemDriveConstants
+import id.homebase.api.client.drives.files.DescriptorContent
 import id.homebase.api.client.drives.files.PayloadDescriptor
 import id.homebase.api.client.drives.files.ReactionSummary
+import id.homebase.api.crypto.AesCbc
 import id.homebase.api.crypto.EncryptedKeyHeader
 import id.homebase.api.serialization.OdinSystemSerializer
 import id.homebase.api.util.truncateToCodePoints
-import id.homebase.chat.services.ChatProtocol
 import id.homebase.chat.groodle.GroodleDescriptor
 import id.homebase.chat.groodle.GroodleVote
 import id.homebase.chat.poll.PollVote
+import id.homebase.chat.services.ChatProtocol
 import id.homebase.chat.services.MessageAppData
-import id.homebase.chat.services.decodeReactionCode
 import id.homebase.chat.services.builder.LinkPreviewDescriptor
 import id.homebase.chat.services.content.MessageContent
 import id.homebase.chat.services.content.MessageContentParser
+import id.homebase.chat.services.decodeReactionCode
 import id.homebase.chat.viewonce.VIEW_ONCE_PAYLOAD_KEY
 import id.homebase.chat.viewonce.ViewOnceDescriptor
 import id.homebase.chat.viewonce.ViewOnceRules
 import id.homebase.chat.viewonce.ViewOnceSignal
 import id.homebase.chat.widget.mediaPayloads
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
+import io.ktor.client.request.url
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.utils.io.readAvailable
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.io.encoding.Base64
@@ -35,6 +41,8 @@ import kotlin.time.measureTimedValue
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -53,6 +61,8 @@ const val IMAGE_MAX_BYTES = 3_500_000L
 const val FILE_MAX_BYTES = 2_000_000L
 // ponytail: download cap is a memory ceiling only; anything over the inline caps stays on disk for the brain to read itself
 const val PDF_MAX_BYTES = 32_000_000L
+// get_attachments only: streamed to disk, never held in memory
+const val DISK_MAX_BYTES = 500_000_000L
 const val PDF_INLINE_BYTES = 3_500_000L
 const val PDF_INLINE_PAGES = 100 // API cap under a 1M context; more fails the whole request
 const val VOICE_MAX_BYTES = 10_000_000L
@@ -207,6 +217,7 @@ class Attachment(
     val text: String? = null,
     val note: String? = null,
     val ephemeral: Boolean = false,
+    val file: File? = null,
 ) {
     val onDisk get() = bytes != null && !ephemeral
     fun wipe() {
@@ -229,6 +240,9 @@ fun interface PayloadFetcher {
     suspend fun fetch(fileId: Uuid, key: String, maxBytes: Long): ByteArray?
 
     suspend fun thumb(fileId: Uuid, key: String, width: Int, height: Int, maxBytes: Long): ByteArray? = null
+
+    /** Streams the payload into [dest]; false when it is missing. */
+    suspend fun fetchTo(fileId: Uuid, key: String, maxBytes: Long, dest: File): Boolean = error("streaming to disk is not supported")
 }
 
 private class PayloadProvider(private val session: Session) : OdinApiProviderBase(session.http, session.credentials) {
@@ -244,7 +258,45 @@ private class PayloadProvider(private val session: Session) : OdinApiProviderBas
         if (response.status != 200 && response.status != 206) throwForFailure(response)
         return response
     }
+
+    suspend fun stream(fileId: Uuid, key: String, maxBytes: Long, dest: File): Boolean {
+        val creds = requireCreds()
+        return session.http.prepareGet(apiUrl(creds.domain, "/drives/${SystemDriveConstants.chatDrive.alias}/files/$fileId/payload/$key")) {
+            bearerAuth(creds.accessToken)
+            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS } // the socket timeout still ends a stall
+        }.execute { response ->
+            if (response.status.value == 404) return@execute false
+            check(response.status.value == 200) { "HTTP ${response.status.value}" }
+            val channel = response.bodyAsChannel()
+            val body = flow {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = channel.readAvailable(buffer)
+                    if (n < 0) break
+                    if (n > 0) emit(buffer.copyOf(n))
+                }
+            }
+            val plain = if (response.headers["payloadencrypted"]?.equals("true", ignoreCase = true) == true) {
+                val key64 = response.headers["sharedsecretencryptedheader64"] ?: error("payload has no key header")
+                val keyHeader = EncryptedKeyHeader.fromBase64(key64).decryptAesToKeyHeader(session.credentials.getActiveCredentials()?.sharedSecret ?: error("no shared secret"))
+                AesCbc.streamDecryptWithCbc(body, keyHeader.aesKey, keyHeader.iv)
+            } else body
+            withContext(Dispatchers.IO) { dest.outputStream().use { out -> writeCapped(plain, maxBytes, out) } }
+            true
+        }
+    }
 }
+
+suspend fun writeCapped(chunks: Flow<ByteArray>, maxBytes: Long, out: java.io.OutputStream) {
+    var written = 0L
+    chunks.collect {
+        written += it.size
+        if (written > maxBytes) throw FileOverCapException()
+        out.write(it)
+    }
+}
+
+class FileOverCapException : Exception("file is over the download cap")
 
 // DriveFileProvider.decryptBytes needs the coil-backed DriveFileProviderCached, absent from the trimmed classpath.
 fun sessionFetcher(session: Session): PayloadFetcher {
@@ -262,6 +314,8 @@ fun sessionFetcher(session: Session): PayloadFetcher {
         override suspend fun fetch(fileId: Uuid, key: String, maxBytes: Long) = load(fileId, key, maxBytes, null)
 
         override suspend fun thumb(fileId: Uuid, key: String, width: Int, height: Int, maxBytes: Long) = load(fileId, key, maxBytes, width to height)
+
+        override suspend fun fetchTo(fileId: Uuid, key: String, maxBytes: Long, dest: File) = provider.stream(fileId, key, maxBytes, dest)
     }
 }
 
@@ -284,6 +338,7 @@ class AttachmentLoader(
     private val log: (String) -> Unit = {},
     private val ffmpeg: Ffmpeg? = null,
     private val viewOnce: ViewOnceHooks? = null,
+    private val bigFiles: File? = null,
 ) {
     private val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Uuid>()
 
@@ -455,18 +510,38 @@ class AttachmentLoader(
             else -> FILE_MAX_BYTES
         }
         fun skipped(note: String) = Attachment(msgId, parent, fileName, type, size, note = note)
-        if (size > cap) return skipped("not downloaded: over ${formatSize(cap)} cap")
+        suspend fun overCap(): Attachment {
+            if (bigFiles == null) return skipped("not downloaded: over ${formatSize(cap)} cap")
+            if (size > DISK_MAX_BYTES) return skipped("not downloaded: over ${formatSize(DISK_MAX_BYTES)} cap")
+            val dest = File(bigFiles, "${msgId.toString().take(ID_PREFIX)}-$fileName").canonicalFile
+            require(dest.parentFile == bigFiles.canonicalFile) { "attachment path escapes temp dir" }
+            var done = false
+            return try {
+                done = fetcher.fetchTo(fileId, p.key, DISK_MAX_BYTES, dest)
+                if (done) Attachment(msgId, parent, fileName, type, dest.length(), file = dest) else skipped("not downloaded: payload missing")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FileOverCapException) {
+                skipped("not downloaded: over ${formatSize(DISK_MAX_BYTES)} cap")
+            } catch (e: Exception) {
+                log("attachment download error: ${e.message}")
+                skipped("not downloaded: download failed")
+            } finally {
+                if (!done) dest.delete()
+            }
+        }
+        if (size > cap) return overCap()
         val bytes = try {
             fetcher.fetch(fileId, p.key, cap)
         } catch (e: CancellationException) {
             throw e
         } catch (e: PayloadTooLargeException) {
-            return skipped("not downloaded: over ${formatSize(cap)} cap")
+            return overCap()
         } catch (e: Exception) {
             log("attachment download error: ${e.message}")
             return skipped("not downloaded: download failed")
         } ?: return skipped("not downloaded: payload missing")
-        if (bytes.size > cap) return skipped("not downloaded: over ${formatSize(cap)} cap")
+        if (bytes.size > cap) return overCap()
         if (p.isAudio()) {
             val (transcript, took) = measureTimedValue { transcribe?.invoke(bytes, fileName) }
             if (transcript != null) log("voice $fileName ($type, ${bytes.size} B): transcribed ${transcript.length} chars in ${took.inWholeMilliseconds} ms")

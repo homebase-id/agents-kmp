@@ -156,6 +156,36 @@ class MediaTest {
     }
 
     @Test
+    fun filesOverTheInlineCapStreamToDiskWhenAFolderIsGiven() = runBlocking<Unit> {
+        val dir = java.nio.file.Files.createTempDirectory("big").toFile()
+        try {
+            val zip = p("pfl0000001", "application/zip", "kit.zip", size = 89_000_000)
+            val m = msg(payloads = listOf(zip))
+            fun fetcher(chunks: Int, cap: Long) = object : PayloadFetcher {
+                override suspend fun fetch(fileId: Uuid, key: String, maxBytes: Long): ByteArray = error("must not be held in memory")
+                override suspend fun fetchTo(fileId: Uuid, key: String, maxBytes: Long, dest: java.io.File): Boolean {
+                    dest.outputStream().use { writeCapped(kotlinx.coroutines.flow.flow { repeat(chunks) { emit(ByteArray(10)) } }, cap, it) }
+                    return true
+                }
+            }
+            val a = AttachmentLoader(fetcher(3, 30), bigFiles = dir).load(listOf(m to true)).single()
+            assertEquals(30L, a.file!!.length())
+            assertEquals(dir.canonicalFile, a.file!!.parentFile)
+            assertEquals(null, a.note)
+            a.file!!.delete()
+
+            val tooBig = AttachmentLoader(fetcher(4, 30), bigFiles = dir).load(listOf(m to true)).single()
+            assertTrue(tooBig.file == null && tooBig.note!!.startsWith("not downloaded: over"), tooBig.note)
+            assertEquals(0, dir.listFiles()!!.size)
+
+            val inline = AttachmentLoader(fetcher(3, 30)).load(listOf(m to false)).single()
+            assertTrue(inline.file == null && inline.note!!.startsWith("not downloaded: over"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun videosVoiceAndTypedNeverDownloaded() = runBlocking<Unit> {
         val fetch = Fetch(emptyMap())
         val loader = AttachmentLoader(fetch)

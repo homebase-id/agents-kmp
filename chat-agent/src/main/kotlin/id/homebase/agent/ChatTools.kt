@@ -217,11 +217,11 @@ class WatcherBackend(
 
     // parent=true: a view-once is never opened this way
     override suspend fun downloadFiles(message: ChatMsg): List<Pair<Attachment, File?>> {
-        val loaded = AttachmentLoader(fetcher).load(listOf(message to true))
         val dir = synchronized(this) { downloads ?: tempDir("fetched").also { downloads = it } }
+        val loaded = AttachmentLoader(fetcher, bigFiles = dir).load(listOf(message to true))
         return try {
             val out = loaded.map { a ->
-                a to a.bytes?.let { bytes -> File(dir, "${message.id.toString().take(ID_PREFIX)}-${a.fileName}").canonicalFile.also { require(it.parentFile == dir.canonicalFile); it.writeBytes(bytes) } }
+                a to (a.file ?: a.bytes?.let { bytes -> File(dir, "${message.id.toString().take(ID_PREFIX)}-${a.fileName}").canonicalFile.also { require(it.parentFile == dir.canonicalFile); it.writeBytes(bytes) } })
             }
             shareWithGroup(dir, dir.listFiles().orEmpty().toList(), config.operatorGroup, "fetched files")
             out

@@ -381,7 +381,7 @@ private val BASE_TOOLS: List<ToolDef> = listOf(
         listOf("conversationId", "messageId"),
     ) { b, a -> toolGetThread(b, a) },
     ToolDef(
-        "get_attachments", "Download a message's files (PDFs, images, documents) to local disk and get their paths, then read them with your own tools however suits (e.g. a PDF in page ranges). Works on any message, old or replied-to; use when a file you need was not attached to this job.",
+        "get_attachments", "Download a message's files (PDFs, images, documents) to local disk and get their paths, then read them with your own tools however suits (e.g. a PDF in page ranges). Any file type up to 500 MB, so also a zip or other file this job marks as not downloaded for being over a cap. The files are deleted when this job ends: copy what you want to keep. Works on any message, old or replied-to; use when a file you need was not attached to this job.",
         buildJsonObject { put("conversationId", CONVERSATION_PROP); put("messageId", prop("string", "Message id: full id reaches any message, an 8-char prefix only the last $LOOKUP_WINDOW")) },
         listOf("conversationId", "messageId"), stdio = false,
     ) { b, a -> toolGetAttachments(b, a) },

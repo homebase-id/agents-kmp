@@ -68,7 +68,7 @@ class TypedToolsTest {
         override suspend fun sendTyped(conversationId: Uuid, content: MessageContent, messageId: Uuid): Uuid { typed += content; typedIds += messageId; return messageId }
         override suspend fun voteGroodle(conversationId: Uuid, message: ChatMsg, slot: Int, choice: GroodleVote.Choice, groodle: GroodleDescriptor): Boolean { groodleVotes += slot to choice; return true }
         override suspend fun vote(conversationId: Uuid, message: ChatMsg, option: Int, poll: PollDescriptor): Boolean { votes += option to poll; return true }
-        override suspend fun sendFile(conversationId: Uuid, file: OutFile, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { files += file to caption; replies += replyTo; return Uuid.random() }
+        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { this.files += files.map { it to caption }; replies += replyTo; return Uuid.random() }
         override suspend fun sendVideo(conversationId: Uuid, video: OutVideo, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { videos += video to caption; replies += replyTo; return Uuid.random() }
         override suspend fun sendVoice(conversationId: Uuid, voice: OutVoice, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { voices += voice to caption; replies += replyTo; return Uuid.random() }
     }

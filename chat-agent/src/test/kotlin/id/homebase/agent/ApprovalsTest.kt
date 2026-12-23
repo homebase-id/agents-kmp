@@ -43,7 +43,7 @@ class ApprovalsTest {
             texts += text
             return Uuid.random()
         }
-        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String): Uuid {
+        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid {
             this.files += files
             return Uuid.random()
         }
@@ -61,7 +61,7 @@ class ApprovalsTest {
         override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = cards.map { it.first }
         val replyTo = mutableListOf<id.homebase.chat.services.ReplyPreview?>()
         override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { texts += text; this.replyTo += replyTo; return Uuid.random() }
-        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String): Uuid { this.files += files; return Uuid.random() }
+        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid { this.files += files; return Uuid.random() }
         override suspend fun sendAgentUi(conversationId: Uuid, descriptor: AgentUiDescriptor, tree: ByteArray, images: List<OutFile>): Uuid {
             val msg = ChatMsg(Uuid.random(), conversationId, self, "", System.nanoTime(), dataType = ChatProtocol.ChatAgentUiMessageDataType,
                 rawContent = MessageContentParser.serialize(MessageContent.AgentUi(descriptor)))

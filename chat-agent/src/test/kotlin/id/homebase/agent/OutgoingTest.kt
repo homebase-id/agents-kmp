@@ -92,17 +92,18 @@ class OutgoingTest {
     @Test
     fun collectEnforcesCapsAndSkipsBadFiles() {
         val root = tempDir()
-        repeat(6) { File(root, "f$it.txt").writeText("data $it") }
+        val names = (0..MAX_OUT_FILES + 1).map { "f$it.txt" }
+        names.forEach { File(root, it).writeText("data") }
         File(root, "big.bin").writeBytes(ByteArray((MAX_OUT_BYTES + 1).toInt()))
         File(root, "empty.txt").writeText("")
-        val reply = "done\nATTACH: ../nope\nATTACH: big.bin\nATTACH: empty.txt\n" + (0..5).joinToString("\n") { "ATTACH: f$it.txt" }
+        val reply = "done\nATTACH: ../nope\nATTACH: big.bin\nATTACH: empty.txt\n" + names.joinToString("\n") { "ATTACH: $it" }
         val attached = collectAttachments(reply, root)
         assertEquals("done", attached.text)
-        assertEquals(listOf("f0.txt", "f1.txt", "f2.txt", "f3.txt"), attached.files.map { it.name })
+        assertEquals(names.take(MAX_OUT_FILES), attached.files.map { it.name })
         assertEquals(5, attached.skipped.size)
         assertTrue(attached.skipped.any { it.startsWith("../nope") })
         assertTrue(attached.skipped.any { it.startsWith("big.bin") && it.contains("limit") })
-        assertTrue(attached.skipped.any { it.startsWith("f5.txt") && it.contains("more than") })
+        assertTrue(attached.skipped.any { it.startsWith(names.last()) && it.contains("more than") })
         val exactly = File(root, "ten.bin").also { it.writeBytes(ByteArray(MAX_OUT_BYTES.toInt())) }
         assertEquals(MAX_OUT_BYTES.toInt(), loadOutFile(exactly).bytes.size)
     }
@@ -229,8 +230,10 @@ class OutgoingTest {
         val sent = mutableListOf<Pair<OutFile, String>>()
         override suspend fun messages(conversationId: Uuid, limit: Int, beforeMs: Long?) = emptyList<ChatMsg>()
         override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?) = Uuid.random()
-        override suspend fun sendFile(conversationId: Uuid, file: OutFile, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid {
-            sent += file to caption
+        val sizes = mutableListOf<Int>()
+        override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?): Uuid {
+            sizes += files.size
+            sent += files.map { it to caption }
             return Uuid.random()
         }
     }
@@ -267,6 +270,30 @@ class OutgoingTest {
         val delegate = FilesBackend(Allowlist(setOf(self), setOf(owner), Kind.DELEGATE), root)
         toolSendFile(delegate, args("conversationId" to self.toString(), "path" to "a.txt"))
         assertEquals(BOT_PREFIX, delegate.sent.single().second)
+    }
+
+    @Test
+    fun mcpSendFileSendsManyFilesAsOneMessageInOrder() = runBlocking<Unit> {
+        val root = tempDir()
+        val names = (0..MAX_OUT_FILES).map { "$it.txt" }
+        names.forEach { File(root, it).writeText(it) }
+        fun paths(list: List<String>) = buildJsonObject {
+            put("conversationId", self.toString())
+            put("paths", kotlinx.serialization.json.JsonArray(list.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
+
+        val ok = FilesBackend(Allowlist.default(owner), root)
+        val full = names.take(MAX_OUT_FILES).reversed()
+        assertFalse(toolSendFile(ok, paths(full)).isError)
+        assertEquals(listOf(MAX_OUT_FILES), ok.sizes)
+        assertEquals(full, ok.sent.map { it.first.name })
+
+        val refused = FilesBackend(Allowlist.default(owner), root)
+        assertTrue(toolSendFile(refused, paths(names)).let { it.isError && "$MAX_OUT_FILES" in it.text })
+        assertTrue(toolSendFile(refused, paths(listOf("0.txt", "missing.txt"))).isError)
+        assertTrue(toolSendFile(refused, paths(emptyList())).isError)
+        assertTrue(toolSendFile(refused, args("conversationId" to self.toString())).isError)
+        assertTrue(refused.sent.isEmpty())
     }
 
     private val page = id.homebase.api.client.link.LinkPreview("GitHub", "https://github.com/", "Where software is built", null, null, null)

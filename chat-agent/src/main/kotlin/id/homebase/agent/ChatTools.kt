@@ -237,11 +237,8 @@ class WatcherBackend(
     override suspend fun send(conversationId: Uuid, text: String, replyTo: id.homebase.chat.services.ReplyPreview?) =
         sendToConversation(session, allowlist, conversationId, text, replyTo, previews = previews)
 
-    override suspend fun sendFile(conversationId: Uuid, file: OutFile, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?) =
-        sendToConversation(session, allowlist, conversationId, caption, replyTo, files = listOf(file))
-
-    override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String) =
-        sendToConversation(session, allowlist, conversationId, caption, files = files)
+    override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: id.homebase.chat.services.ReplyPreview?) =
+        sendToConversation(session, allowlist, conversationId, caption, replyTo, files = files)
 
     override suspend fun speak(text: String): OutVoice = voice?.speak(text) ?: super.speak(text)
 

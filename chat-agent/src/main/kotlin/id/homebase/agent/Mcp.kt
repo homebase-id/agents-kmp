@@ -69,8 +69,8 @@ interface AgentBackend {
     val conversation: Uuid? get() = null
     fun toOwner(): AgentBackend = this
     val sendPrefix: String get() = if (allowlist.delegate) BOT_PREFIX else ""
-    suspend fun sendFile(conversationId: Uuid, file: OutFile, caption: String, replyTo: ReplyPreview? = null): Uuid = error("sending files is not supported")
-    suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String): Uuid = error("sending files is not supported")
+    suspend fun sendFile(conversationId: Uuid, file: OutFile, caption: String, replyTo: ReplyPreview? = null): Uuid = sendFiles(conversationId, listOf(file), caption, replyTo)
+    suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: ReplyPreview? = null): Uuid = error("sending files is not supported")
     fun visible(messages: List<ChatMsg>, conversationId: Uuid): List<ChatMsg> =
         messages.filter { allowlist.allowsAuthor(it.author, conversationId) }
     fun frame(lines: String): String = lines
@@ -127,8 +127,11 @@ internal fun sendTarget(backend: AgentBackend, args: JsonObject?): Uuid {
     return id
 }
 
+private fun filesRoot(backend: AgentBackend): File =
+    backend.filesDir ?: throw ToolRefusal(ToolReply("refused: no mcpFilesDir is configured, file sending is disabled", true))
+
 internal fun fileArg(backend: AgentBackend, args: JsonObject?): OutFile {
-    val root = backend.filesDir ?: throw ToolRefusal(ToolReply("refused: no mcpFilesDir is configured, file sending is disabled", true))
+    val root = filesRoot(backend)
     return loadInside(root, stringArg(args, "path") ?: throw ToolRefusal(ToolReply("path is empty", true)))
 }
 
@@ -286,9 +289,11 @@ suspend fun toolSendMessage(backend: AgentBackend, args: JsonObject?): ToolReply
 
 suspend fun toolSendFile(backend: AgentBackend, args: JsonObject?): ToolReply = guarded {
     val conversationId = sendTarget(backend, args)
-    val file = fileArg(backend, args)
+    val paths = listArg(args, "paths")
+    require(paths.size <= MAX_OUT_FILES) { "at most $MAX_OUT_FILES files per message" }
+    val files = if (paths.isEmpty()) listOf(fileArg(backend, args)) else paths.map { loadInside(filesRoot(backend), it) }
     val caption = stringArg(args, "caption").orEmpty()
-    ToolReply("sent ${backend.sendFile(conversationId, file, tagged(backend.sendPrefix, caption).trim(), replyArg(backend, conversationId, args))}")
+    ToolReply("sent ${backend.sendFiles(conversationId, files, tagged(backend.sendPrefix, caption).trim(), replyArg(backend, conversationId, args))}")
 }
 
 class SessionBackend(private val profile: String, private val scope: Uuid? = null, private val readOnly: Boolean = false) : AgentBackend {
@@ -328,8 +333,8 @@ class SessionBackend(private val profile: String, private val scope: Uuid? = nul
     override var filesDir: File? = null
         private set
 
-    override suspend fun sendFile(conversationId: Uuid, file: OutFile, caption: String, replyTo: ReplyPreview?) =
-        sendToConversation(open(), allowlist, conversationId, caption, replyTo, files = listOf(file))
+    override suspend fun sendFiles(conversationId: Uuid, files: List<OutFile>, caption: String, replyTo: ReplyPreview?) =
+        sendToConversation(open(), allowlist, conversationId, caption, replyTo, files = files)
 
     override suspend fun sendAgentUi(conversationId: Uuid, descriptor: AgentUiDescriptor, tree: ByteArray, images: List<OutFile>) =
         sendAgentUiCard(open(), allowlist, conversationId, descriptor, tree, images)
@@ -404,14 +409,15 @@ private val BASE_TOOLS: List<ToolDef> = listOf(
         listOf("conversationId", "text"), write = true,
     ) { b, a -> toolSendMessage(b, a) },
     ToolDef(
-        "send_file", "Send a file from the configured files directory to an allowed conversation.",
+        "send_file", "Send one or more files from the configured files directory to an allowed conversation, as one message. Send files that belong together (a carousel, a set of images) in one call with `paths`, never one call per file.",
         buildJsonObject {
             put("conversationId", CONVERSATION_PROP)
-            put("path", prop("string", "File inside the files directory (max 10 MB)"))
+            put("path", prop("string", "One file inside the files directory (max 10 MB); for several use paths"))
+            put("paths", listProp("Up to $MAX_OUT_FILES files inside the files directory (max 10 MB each), shown in this order"))
             put("caption", prop("string", "Optional text"))
             put("replyToId", prop("string", "Message id to quote"))
         },
-        listOf("conversationId", "path"), write = true,
+        listOf("conversationId"), write = true,
     ) { b, a -> toolSendFile(b, a) },
     ToolDef("react", "Add an emoji reaction to a message.", buildJsonObject { put("messageId", MESSAGE_PROP); put("emoji", EMOJI_PROP) }, listOf("messageId", "emoji"), stdio = false, write = true) { b, a -> toolReact(b, a, add = true) },
     ToolDef("unreact", "Remove your emoji reaction from a message.", buildJsonObject { put("messageId", MESSAGE_PROP); put("emoji", EMOJI_PROP) }, listOf("messageId", "emoji"), stdio = false, write = true) { b, a -> toolReact(b, a, add = false) },

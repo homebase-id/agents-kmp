@@ -27,7 +27,8 @@ import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
 
-const val MAX_OUT_FILES = 4
+// one payload stays free: a long caption goes out as its own
+const val MAX_OUT_FILES = HomebaseProtocol.MaxPayloadsPerFile - 1
 const val MAX_OUT_BYTES = 10L * 1024 * 1024
 private const val TINY_DIMENSION = 20
 

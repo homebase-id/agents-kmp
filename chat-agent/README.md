@@ -684,7 +684,7 @@ as far as the tools go. The brain never sees the identity's credentials: the wat
 
 Scope is fixed server-side from the token: the conversation that triggered the run, its tier and its sender. A
 `conversationId` argument is ignored (the tools do not even list it). Tools: `read_messages`, `get_message` (full text of one long or cut message), `search_messages`,
-`get_conversation`, `send_message` (with `replyToId`), `send_file` (with `replyToId`; only when `mcpFilesDir` is set), `react`,
+`get_conversation`, `send_message` (with `replyToId`), `send_file` (one `path`, or up to 24 `paths` sent as one message; with `replyToId`; only when `mcpFilesDir` is set), `react`,
 `unreact` (emoji on a message here), and, operator tier only, `send_voice_reply` (when `tts=` is set; see Voice replies), `edit_message` (short text messages) and `delete_message`
 (for everyone), both limited to messages this identity sent. Also operator only: `get_thread` (a reply chain followed
 up to its start, 50 hops, plus replies to the message and to those replies from the last 200, oldest first, full ids; a full id reaches any message, an 8-char prefix only the last 200) and
@@ -971,7 +971,7 @@ body size. Limits: 10 webhooks per conversation, prompt at most 2000 characters.
 Nothing is published until an operator approves that exact post in chat. The operator brain prepares a post in
 `<operatorCwd>/posts/<dir>/` (`post.json` plus `slide-NN.png`) and calls `request_approval(dir)` (operator tier only). The dir
 must resolve, symlinks followed, inside `<operatorCwd>/posts/` and hold `post.json`; symlinks inside it are refused. The
-chat-agent itself, not the brain, then sends the slides (4 per message), each `.pdf` in the dir as a document attachment
+chat-agent itself, not the brain, then sends the slides (up to 24 per message), each `.pdf` in the dir as a document attachment
 (one per message; a PDF over 10 MB is not sent) and a text with the channels, title, format, link, first comment, caption,
 a list of every file the approval covers (name, size, sha256 prefix, and whether it was sent; an unsent one must be checked
 on the machine), the approval id and the two commands: `@<nick> approve <id>` and `@<nick> reject <id>`. A new request for the same dir replaces

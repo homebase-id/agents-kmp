@@ -105,9 +105,9 @@ class AgentUiTest {
     fun theFewShotExamplesAreValidWellDesignedCardsInTheSendUiSchema() {
         val send = agentUiTools().first { it.name == SEND_UI_TOOL }
         val treeDoc = ((send.properties["tree"] as JsonObject)["description"] as JsonPrimitive).content
-        assertEquals(3, CARD_EXAMPLES.size)
+        assertEquals(4, CARD_EXAMPLES.size)
         for (e in CARD_EXAMPLES) {
-            requireValidTree(e.tree.encodeToByteArray(), emptySet())
+            requireValidTree(e.tree.encodeToByteArray(), setOf("chat_web0", "chat_web1"))
             assertEquals(null, designMistake(e.tree.encodeToByteArray()), e.what)
             assertTrue(treeDoc.contains(e.tree), e.what)
         }
@@ -141,6 +141,21 @@ class AgentUiTest {
         val items = (1..4).joinToString(",") { """{"id":"i$it","type":"listItem","title":"Item $it","trailing":"l$it"},{"id":"l$it","type":"button","label":"Open link","url":"https://example.com/$it"}""" }
         assertFalse(refusal("\"col\",\"r\"", """{"id":"col","type":"column","children":["i1","i2","i3","i4"]},$items,{"id":"r","type":"row","children":["a","b","c2"]},${btn("a")},${btn("b")},${btn("c2")}""").startsWith("refused"))
         assertEquals("refused: tree is invalid: node u (button) url must be an https:// link", refusal("\"u\"", """{"id":"u","type":"button","label":"Open","url":"http://example.com"}"""))
+    }
+
+    @Test
+    fun aCardThatDoesSeveralJobsAtOnceIsRefused() {
+        fun mistake(vararg nodes: String) = designMistake("""{"root":"c","nodes":[${nodes.joinToString(",")}]}""".encodeToByteArray())
+        fun text(id: String, style: String = "body") = """{"id":"$id","type":"text","style":"$style","markdown":"x"}"""
+        fun select(id: String, type: String = "select") = """{"id":"$id","type":"$type","label":"Q","options":[{"id":"y","label":"Yes"}]}"""
+        // the Tikli launch card: a plan, three covers, three questions and a note on skills
+        val texts = arrayOf(text("head", "title"), text("plan"), text("beta"), text("covers", "label"), text("skills", "caption"), text("from"))
+        assertTrue(mistake(*texts, select("cover"), select("apple"), select("webkit"))!!.startsWith("the card asks 3 questions (cover, apple, webkit)"))
+        assertTrue(mistake(*texts)!!.startsWith("the card has 5 text blocks (head, plan, beta, covers, from)"))
+        assertEquals(null, mistake(*texts.dropLast(1).toTypedArray(), select("cover"), select("nets", "multiSelect")))
+        // a copy button per list item is not an action
+        val copies = (1..5).flatMap { listOf("""{"id":"i$it","type":"listItem","title":"Lead $it","trailing":"k$it"}""", """{"id":"k$it","type":"button","label":"Copy","copy":"draft $it"}""") }
+        assertEquals(null, mistake(*copies.toTypedArray(), """{"id":"go","type":"button","label":"Go","action":{"id":"go"}}"""))
     }
 
     @Test

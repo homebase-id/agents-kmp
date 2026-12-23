@@ -90,19 +90,30 @@ fun treeMistake(tree: ByteArray, imageKeys: Set<String>): String? {
 
 const val CARD_MAX_BUTTONS = 3
 const val CARD_TEXT_MAX = 700
+const val CARD_MAX_TEXTS = 4
+const val CARD_MAX_CHOICES = 2
 private val LINK_LABEL = Regex("(?i)\\b(links?|urls?)\\b|https?:|www\\.")
 private val LINK_ACTION = Regex("(?i)(^|[._-])(links?|urls?|https?)($|[._-])")
 
-/** The design mistakes a model-built card makes (a markdown wall, stacked buttons, link buttons); null when none. Code-built cards skip it. */
+/** The design mistakes a model-built card makes (a markdown wall, several topics or questions at once, stacked buttons, link buttons); null when none. Code-built cards skip it. */
 fun designMistake(tree: ByteArray): String? {
     val root = runCatching { Json.parseToJsonElement(tree.decodeToString()) }.getOrNull() as? JsonObject ?: return null
     val nodes = (root["nodes"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return null
     fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
     val types = nodes.mapNotNull { n -> n.str("id")?.let { it to n.str("type") } }.toMap()
-    // link buttons open on the device, so a list item's trailing link is not an action and does not count
-    val buttons = nodes.filter { it.str("type") == "button" && "url" !in it }
+    // link buttons open on the device and a list item's trailing copy button only copies: neither is an action, so they don't count
+    val trailing = nodes.mapNotNull { it.str("trailing") }.toSet()
+    val buttons = nodes.filter { it.str("type") == "button" && "url" !in it && !("copy" in it && it.str("id") in trailing) }
     if (buttons.size > CARD_MAX_BUTTONS) {
         return "the card has ${buttons.size} action buttons (${buttons.joinToString { it.str("id").orEmpty() }}); keep at most $CARD_MAX_BUTTONS actions in one row at the bottom, turn a choice into a select and links into url buttons"
+    }
+    val choices = nodes.filter { it.str("type") == "select" || it.str("type") == "multiSelect" }
+    if (choices.size > CARD_MAX_CHOICES) {
+        return "the card asks ${choices.size} questions (${choices.joinToString { it.str("id").orEmpty() }}); one card is one decision, at most $CARD_MAX_CHOICES questions: keep the one that blocks you, decide the small ones yourself, ask the rest after the answer; the same question about several items is one multiSelect"
+    }
+    val texts = nodes.filter { it.str("type") == "text" && it.str("style") != "caption" }
+    if (texts.size > CARD_MAX_TEXTS) {
+        return "the card has ${texts.size} text blocks (${texts.joinToString { it.str("id").orEmpty() }}); keep at most $CARD_MAX_TEXTS besides captions: cut what the decision doesn't need, move other topics to another message, put items in listItems"
     }
     for (n in nodes) {
         val id = n.str("id") ?: continue
@@ -261,12 +272,13 @@ suspend fun editUiCommand(profile: String, conversation: Uuid?, messageId: Strin
 
 private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <file.json> required")).readBytes()
 
-private const val AGENT_UI_RULES = "Design: plan first: what is the one decision or action, and what are the items? Then map content to nodes: " +
-    "one `title` text at most, at the top; several items get one `listItem` each (title, subtitle, caption, and a trailing link button or badge), consecutive listItems in a column, never one markdown wall split by --- rules or headings; " +
-    "label/value facts go in `facts`; rows with the same several fields in a `table`; a status is a `badge` (tone neutral, primary, success, warning, error); a link is a button with `url` (it opens on the device and sends you nothing), or an inline markdown link [name](url) in prose; never an action button for a link; " +
-    "a decision is a `select` with an `action`, or a select plus one button that `include`s it; at most $CARD_MAX_BUTTONS action buttons, all in ONE `row` at the bottom (link buttons inside listItems don't count), exactly one `filled` primary, the rest tonal, outlined or text, destructive for discard or delete; " +
-    "keep each text to a few lines (refused over $CARD_TEXT_MAX characters), body for content, label for item names, caption for metadata, nothing bigger; a nested toned card only for a real highlight or warning; no nested scrolling (a horizontal list is for images); " +
-    "the fallback is a complete one-line summary. " +
+private const val AGENT_UI_RULES = "Design: one card, one job. Decide the one thing the reader should decide or learn, and leave out what it doesn't need: no second topic, no notes on your tools or method. " +
+    "Order: one `title`; a sentence or two with your recommendation; the evidence; the question; the actions. At most $CARD_MAX_TEXTS texts besides captions, each a few lines (max $CARD_TEXT_MAX characters), and $CARD_MAX_CHOICES select/multiSelect questions; more is refused. Settle small things yourself, ask follow-ups after the answer. " +
+    "Evidence: items get one `listItem` each, in a column; label/value pairs go in `facts` with short labels; same-field rows in a `table`; a status is a `badge` (tone neutral, primary, success, warning, error). " +
+    "Pictures are cropped to 16:9, so make them 16:9 first (pad a portrait one). To choose between pictures, caption each with the name its select option has, and mention how many there are. " +
+    "A question is a `select` whose `value` starts on your recommendation, sent by a button that `include`s it. Never offer a button that contradicts a possible pick. " +
+    "At most $CARD_MAX_BUTTONS action buttons, in ONE `row` at the bottom: one `filled` primary, the rest tonal, outlined or text, destructive for discard. A link is a `url` button or an inline [name](url), never an action. A nested toned card is for one real warning. " +
+    "The fallback is a complete one-line summary. " +
     "Mechanics: the tree is {root, nodes}: a flat list of nodes, each with an id and a type (card, row, column, list, text, image, chip, divider, table, progress, button, toggle, textInput, select, multiSelect, listItem, facts, badge), containers listing their children by id. Full reference: chat-kmp/AGENT_UI_GUIDE.md. " +
     "Rules: text uses `markdown` (never `text`, which is ignored); a table has `header` (strings) and `rows` (arrays of strings); progress has `value` 0..1 (null while unknown) and a `label`; listItem has `title`, optional `subtitle` and `caption`, and `trailing`: the id of one button, badge or chip (not listed as a child anywhere); facts has `items` [{label, value}] (at most 12); badge has `label` and `tone`; " +
     "a button needs a `label` and exactly one of an `action` with an `id`, a `url` (https only), or `copy` (text up to 2000 characters the device copies, nothing is sent to you); give an id or code the owner will want to paste a copy button, e.g. {\"type\":\"button\",\"label\":\"Copy id\",\"copy\":\"<text>\"}; " +
@@ -312,6 +324,21 @@ val CARD_EXAMPLES = listOf(
         {"id":"edit","type":"button","label":"Edit","style":"tonal","action":{"id":"edit"}},
         {"id":"drop","type":"button","label":"Discard","style":"destructive","action":{"id":"discard"}}
     ]}"""),
+    CardExample("a choice between pictures", "Two launch covers to pick from; I'd use B", """{"root":"c","nodes":[
+        {"id":"c","type":"card","children":["h","why","pics","pick","acts"]},
+        {"id":"h","type":"text","style":"title","markdown":"Pick the launch cover"},
+        {"id":"why","type":"text","markdown":"Two options. I'd use **B**: it shows the product in one look."},
+        {"id":"pics","type":"list","direction":"horizontal","children":["a","b"]},
+        {"id":"a","type":"column","children":["ai","at"]},
+        {"id":"ai","type":"image","payloadKey":"chat_web0","alt":"A goat on a watch"},
+        {"id":"at","type":"text","style":"caption","markdown":"A · Goat"},
+        {"id":"b","type":"column","children":["bi","bt"]},
+        {"id":"bi","type":"image","payloadKey":"chat_web1","alt":"A watch showing a parking spot"},
+        {"id":"bt","type":"text","style":"caption","markdown":"B · Parking"},
+        {"id":"pick","type":"select","label":"Cover","value":"b","options":[{"id":"a","label":"A · Goat"},{"id":"b","label":"B · Parking"},{"id":"none","label":"Neither"}]},
+        {"id":"acts","type":"row","children":["send"]},
+        {"id":"send","type":"button","label":"Send my pick","style":"filled","action":{"id":"cover","include":["pick"]}}
+    ]}"""),
 )
 
 private fun cardExamples() = CARD_EXAMPLES.joinToString(" ") { "Example, ${it.what} (fallback \"${it.fallback}\"): ${it.tree}" }
@@ -324,7 +351,7 @@ fun agentUiTools(): List<ToolDef> = listOf(
             put("tree", buildJsonObject { put("type", "object"); put("description", "Flat node list, children are ids. ${cardExamples()}") })
             put("fallback", buildJsonObject { put("type", "string"); put("description", "Plain text shown while it loads, on older apps and when copied, at most 1000 characters") })
             put("title", buildJsonObject { put("type", "string"); put("description", "Optional, at most 80 characters, for the conversation list") })
-            put("images", buildJsonObject { put("type", "array"); put("description", "Up to 10 image files in the files directory, referenced in the tree as payloadKey chat_web0, chat_web1, ... in this order"); put("items", buildJsonObject { put("type", "string") }) })
+            put("images", buildJsonObject { put("type", "array"); put("description", "Up to 10 image files, given by name relative to the files directory (copy them there first), each needing an `alt` on its image node, referenced in the tree as payloadKey chat_web0, chat_web1, ... in this order"); put("items", buildJsonObject { put("type", "string") }) })
         },
         listOf("conversationId", "tree", "fallback"), stdio = false, write = true,
     ) { b, a -> toolSendUi(b, a) },

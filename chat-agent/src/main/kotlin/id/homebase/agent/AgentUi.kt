@@ -275,7 +275,7 @@ private fun readTree(path: String?): ByteArray = File(path ?: error("--tree <fil
 private const val AGENT_UI_RULES = "Design: one card, one job. Decide the one thing the reader should decide or learn, and leave out what it doesn't need: no second topic, no notes on your tools or method. " +
     "Order: one `title`; a sentence or two with your recommendation; the evidence; the question; the actions. At most $CARD_MAX_TEXTS texts besides captions, each a few lines (max $CARD_TEXT_MAX characters), and $CARD_MAX_CHOICES select/multiSelect questions; more is refused. Settle small things yourself, ask follow-ups after the answer. " +
     "Evidence: items get one `listItem` each, in a column; label/value pairs go in `facts` with short labels; same-field rows in a `table`; a status is a `badge` (tone neutral, primary, success, warning, error). " +
-    "Pictures are cropped to 16:9, so make them 16:9 first (pad a portrait one). To choose between pictures, caption each with the name its select option has, and mention how many there are. " +
+    "Pictures keep their own shape, portrait or wide, so never pad or crop one to fit the card. To choose between pictures, caption each with the name its select option has, and mention how many there are. " +
     "A question is a `select` whose `value` starts on your recommendation, sent by a button that `include`s it. Never offer a button that contradicts a possible pick. " +
     "At most $CARD_MAX_BUTTONS action buttons, in ONE `row` at the bottom: one `filled` primary, the rest tonal, outlined or text, destructive for discard. A link is a `url` button or an inline [name](url), never an action. A nested toned card is for one real warning. " +
     "The fallback is a complete one-line summary. " +
